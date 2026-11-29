@@ -43,12 +43,7 @@ class CompagnieService
                 'comp_adresse' => $compagnieDTO->compAdresse,
                 'comp_localisation' => $compagnieDTO->compLocalisation,
                 'comp_statut' => 1, // Actif par défaut
-                'comm_mode_versement' => $compagnieDTO->commModeVersement ?? 'manuel',
                 'comm_seuil_voyages' => $compagnieDTO->commSeuilVoyages ?? 5,
-                // Identifiants PAPI (chiffrés par le cast du modèle) — null si non fournis
-                'comp_papi_api_key' => $compagnieDTO->papiApiKey ?: null,
-                'comp_papi_webhook_secret' => $compagnieDTO->papiWebhookSecret ?: null,
-                'comp_papi_actif' => (bool) ($compagnieDTO->papiActif ?? false),
             ]);
 
             // Créer l'administrateur de la compagnie
@@ -275,24 +270,9 @@ class CompagnieService
 
             // Versement de la commission (admin système) : tracé dans le journal si modifié
             $changementsVersement = [];
-            if ($compagnieDTO->commModeVersement && $compagnieDTO->commModeVersement !== $compagnie->comm_mode_versement) {
-                $updateData['comm_mode_versement'] = $compagnieDTO->commModeVersement;
-                $changementsVersement[] = 'mode ' . $compagnieDTO->commModeVersement;
-            }
             if ($compagnieDTO->commSeuilVoyages && $compagnieDTO->commSeuilVoyages !== (int) $compagnie->comm_seuil_voyages) {
                 $updateData['comm_seuil_voyages'] = $compagnieDTO->commSeuilVoyages;
                 $changementsVersement[] = "versement tous les {$compagnieDTO->commSeuilVoyages} voyages (avant : {$compagnie->comm_seuil_voyages})";
-            }
-
-            // PAPI : « champ vide = on garde la valeur existante » (jamais écrasée par du vide)
-            if (!empty($compagnieDTO->papiApiKey)) {
-                $updateData['comp_papi_api_key'] = $compagnieDTO->papiApiKey;
-            }
-            if (!empty($compagnieDTO->papiWebhookSecret)) {
-                $updateData['comp_papi_webhook_secret'] = $compagnieDTO->papiWebhookSecret;
-            }
-            if ($compagnieDTO->papiActif !== null) {
-                $updateData['comp_papi_actif'] = $compagnieDTO->papiActif;
             }
 
             $compagnie->update($updateData);
@@ -580,14 +560,10 @@ class CompagnieService
             'adresse' => $compagnie->comp_adresse,
             'statut' => $compagnie->comp_statut,
             'logo' => $compagnie->comp_logo,
-            'mode_versement' => $compagnie->comm_mode_versement ?? 'manuel',
             'seuil_voyages' => (int) ($compagnie->comm_seuil_voyages ?? 5),
             'commission_active' => $compagnie->comm_actif ?? true,
             'mode_vip' => (bool) $compagnie->comp_mode_vip,
             'mode_premium' => (bool) $compagnie->comp_mode_premium,
-            // PAPI : on n'expose JAMAIS la clé, seulement l'état
-            'papi_configure' => !empty($compagnie->getRawOriginal('comp_papi_api_key')),
-            'papi_actif' => (bool) $compagnie->comp_papi_actif,
             'localisation' => $compagnie->localisation ? [
                 'id' => $compagnie->localisation->pro_id,
                 'nom' => $compagnie->localisation->pro_nom

@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Notification;
 use App\Http\Controllers\Controller;
 use App\Models\Notifications\Notification;
 use App\Models\Utilisateurs\Utilisateur;
+use App\Services\Notification\NotificationService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 
@@ -24,7 +25,10 @@ class NotificationController extends Controller
 
         return response()->json([
             'statut' => true,
-            'notifications' => $notifications->items(),
+            // urgent : une action est attendue (paiement à vérifier, remboursement…) → affichée en rouge
+            'notifications' => collect($notifications->items())->map(fn($n) => $n->toArray() + [
+                'urgent' => NotificationService::estUrgent((int) $n->notif_type),
+            ])->values(),
             'pagination' => [
                 'current_page' => $notifications->currentPage(),
                 'last_page' => $notifications->lastPage(),
@@ -44,9 +48,16 @@ class NotificationController extends Controller
             ->whereIn('notif_statut', [1, 2]) // en attente ou envoyée (pas lue)
             ->count();
 
+        // Non lues qui attendent une action : le badge passe en rouge vif
+        $urgentes = Notification::where('notif_destinataire_id', $user->util_id)
+            ->whereIn('notif_statut', [1, 2])
+            ->whereIn('notif_type', NotificationService::TYPES_URGENTS)
+            ->count();
+
         return response()->json([
             'statut' => true,
             'count' => $count,
+            'urgentes' => $urgentes,
         ]);
     }
 

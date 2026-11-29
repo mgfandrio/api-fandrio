@@ -35,6 +35,7 @@ class RechercheService
         ->where('voyage_statut', 1) // Programmé
         ->where('voyage_is_active', true) // Ouvert aux réservations (non mis en pause)
         ->where('voyage_date', '>=', now()->toDateString()) // Voyages à venir
+        ->ouvertsEnLigne() // départ dans plus de 2 h (après : guichet uniquement)
         ->whereRaw('places_disponibles > places_reservees') // Places disponibles
         ->join('fandrio_app.trajets as t', 'voyages.traj_id', '=', 't.traj_id')
         ->join('fandrio_app.compagnies as c', 't.comp_id', '=', 'c.comp_id')
@@ -177,6 +178,9 @@ class RechercheService
         if (!$voyage->estFutur()) {
             throw new \Exception('Ce voyage a déjà eu lieu');
         }
+        if (!$voyage->estOuvertEnLigne()) {
+            throw new \Exception('Les réservations en ligne ferment 2 h avant le départ. Adressez-vous au guichet de la compagnie.');
+        }
 
         return $this->formaterVoyageDetail($voyage);
     }
@@ -201,6 +205,7 @@ class RechercheService
               ->where('comp_suspendu_commission', false); // Exclure compagnies inactives/suspendues
         })
         ->where('voyage_date', '>=', now()->toDateString())
+        ->ouvertsEnLigne()
         ->whereRaw('places_disponibles > places_reservees');
 
         if ($date) {
@@ -330,7 +335,6 @@ class RechercheService
                 'nom' => $compagnie->comp_nom,
                 'logo' => $compagnie->comp_logo,
                 'note' => null, // À implémenter avec un système de notation
-                'papi_actif' => (bool) $compagnie->comp_papi_actif, // paiement en ligne disponible ?
                 'modes_paiement' => $compagnie->modesPaiement->map(function($mode) {
                     return [
                         'type_paie_id' => $mode->type_paie_id,

@@ -25,6 +25,12 @@ class Kernel extends ConsoleKernel
         // (anciennement exécuté à chaque GET plan de sièges / dashboard client)
         $schedule->command('reservations:liberer-expirees')->everyMinute()->withoutOverlapping()->onOneServer();
 
+        // Paiements clients pas encore vérifiés par la compagnie : relance à 5 min, 10 min, puis toutes les 15 min
+        $schedule->command('paiements:relancer-verifications')->everyMinute()->withoutOverlapping()->onOneServer();
+
+        // Remboursements (voyage annulé par la compagnie) : à faire (compagnie), à confirmer (client) — 09:00
+        $schedule->command('remboursements:relancer')->dailyAt('09:00')->onOneServer();
+
         // Publication automatique des voyages planifiés (non publiés) dont la date de publication est atteinte
         $schedule->command('voyages:publier')->everyMinute()->withoutOverlapping()->onOneServer();
 

@@ -19,6 +19,7 @@ use Illuminate\Support\Facades\DB;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
 use App\Services\Notification\NotificationService;
 use App\Services\Reservation\ReservationExpireeService;
+use App\Services\Reservation\PaiementReservationService;
 
 use Illuminate\Support\Facades\Log;
 
@@ -41,7 +42,7 @@ class ReservationController extends Controller
             // Statuts : 1 en attente, 2 confirmée, 4 annulée, 5 abandonnée (ignorée),
             // 6 annulée par le client (non remboursée).
             $parStatut = Reservation::where('util_id', $utilisateur->util_id)
-                ->whereIn('res_statut', [1, 2, 4, 6])
+                ->whereIn('res_statut', [1, 2, 3, 4, 6, 7])
                 ->selectRaw('res_statut, COUNT(*) AS n')
                 ->groupBy('res_statut')
                 ->pluck('n', 'res_statut');
@@ -51,9 +52,10 @@ class ReservationController extends Controller
             //  - reservations_confirmees : payées, en attente d'embarquement
             //  - reservations_annulees   : annulées par le client ou la compagnie
             $stats = [
-                'total_reservations'      => $n(2) + $n(4) + $n(6),
+                'total_reservations'      => $n(2) + $n(3) + $n(4) + $n(6) + $n(7),
                 'reservations_confirmees' => $n(2),
-                'reservations_annulees'   => $n(4) + $n(6),
+                'paiements_a_verifier'    => $n(3),
+                'reservations_annulees'   => $n(4) + $n(6) + $n(7),
                 // Alias rétrocompatibilité (à retirer une fois le frontend migré)
                 'voyages_en_cours'        => $n(2),
                 'voyages_annules'         => $n(4) + $n(6),
@@ -62,7 +64,7 @@ class ReservationController extends Controller
             // Seules les 2 dernières réservations sont chargées avec leur voyage
             $reservations = Reservation::with(['voyage.trajet.provinceDepart', 'voyage.trajet.provinceArrivee'])
                 ->where('util_id', $utilisateur->util_id)
-                ->whereIn('res_statut', [1, 2, 4, 6])
+                ->whereIn('res_statut', [1, 2, 3, 4, 6, 7])
                 ->orderBy('created_at', 'desc')
                 ->limit(2)
                 ->get();
@@ -78,10 +80,10 @@ class ReservationController extends Controller
                     'heure' => $res->voyage ? $res->voyage->voyage_heure_depart : 'N/A',
                     'date_reservation' => $res->created_at ? $res->created_at->format('d/m/Y H:i') : 'N/A',
                     'montant' => $res->montant_total,
-                    // res_statut : 1=En attente, 2=Confirmée (payée), 4=Annulée, 5=Abandonnée (filtrée)
+                    // res_statut : 1 en attente, 2 confirmée, 3 paiement à vérifier, 4 annulée, 6 annulée par vous, 7 paiement refusé
                     'statut' => $res->res_statut,
-                    'nb_voyageurs' => $res->nb_voyageurs
-                ];
+                    'nb_voyageurs' => $res->nb_voyageurs,
+                ] + $this->resumePaiement($res);
             });
 
             return response()->json([
@@ -111,7 +113,7 @@ class ReservationController extends Controller
             $utilisateur = Auth::user();
             $reservations = Reservation::with(['voyage.trajet.provinceDepart', 'voyage.trajet.provinceArrivee'])
                 ->where('util_id', $utilisateur->util_id)
-                ->whereIn('res_statut', [1, 2, 4, 6]) // 5 (abandonnée) exclue ; 6 = annulée par le client
+                ->whereIn('res_statut', [1, 2, 3, 4, 6, 7]) // 5 (abandonnée) exclue
                 ->orderBy('created_at', 'desc')
                 ->paginate(15);
 
@@ -127,8 +129,8 @@ class ReservationController extends Controller
                         'date_reservation' => $res->created_at ? $res->created_at->format('d/m/Y H:i') : 'N/A',
                         'montant' => $res->montant_total,
                         'statut' => $res->res_statut,
-                        'nb_voyageurs' => $res->nb_voyageurs
-                    ];
+                        'nb_voyageurs' => $res->nb_voyageurs,
+                    ] + $this->resumePaiement($res);
                 }),
                 'pagination' => [
                     'total' => $reservations->total(),
@@ -167,14 +169,26 @@ class ReservationController extends Controller
                 'sieges' => 'required|array|min:1',
                 'sieges.*' => 'required|string|max:10|distinct',
                 'voyageurs' => 'required|array|min:1',
-                'voyageurs.*.nom' => 'required|string',
-                'voyageurs.*.prenom' => 'required|string',
+                // Nom OU prénom : un seul des deux suffit
+                'voyageurs.*.nom' => 'nullable|string|max:100',
+                'voyageurs.*.prenom' => 'nullable|string|max:100',
                 'voyageurs.*.phone' => ['required', 'string', new TelephoneMalgache],
                 'voyageurs.*.phone2' => ['required', 'string', new TelephoneMalgache],
                 'voyageurs.*.cin' => 'nullable|string',
                 'voyageurs.*.age' => 'nullable|integer',
                 'voyageurs.*.siege_numero' => 'required|string|distinct',
+                // Payer tout (100) ou la moitié (50) maintenant ; le reste au guichet le jour du voyage
+                'part_payee' => 'sometimes|integer|in:50,100',
             ]);
+
+            foreach ($request->voyageurs as $i => $v) {
+                if (trim((string) ($v['nom'] ?? '')) === '' && trim((string) ($v['prenom'] ?? '')) === '') {
+                    return response()->json([
+                        'statut' => false,
+                        'message' => 'Voyageur ' . ($i + 1) . ' : indiquez au moins le nom ou le prénom.',
+                    ], 422);
+                }
+            }
 
             // Cohérence : un voyageur par siège, et exactement les sièges demandés
             $siegesNumeros = array_map('strval', $request->sieges);
@@ -210,11 +224,13 @@ class ReservationController extends Controller
                 $compagnie = $voyage->trajet?->compagnie;
                 if ((int) $voyage->voyage_statut !== 1
                     || !$voyage->voyage_is_active
-                    || !$voyage->estFutur()
                     || !$compagnie
                     || (int) $compagnie->comp_statut !== 1
                     || $compagnie->comp_suspendu_commission) {
                     throw new \Exception('Ce voyage n\'est plus ouvert aux réservations.');
+                }
+                if (!$voyage->estOuvertEnLigne()) {
+                    throw new \Exception('Les réservations en ligne ferment 2 h avant le départ. Adressez-vous au guichet de la compagnie.');
                 }
 
                 // 2. Les sièges doivent exister dans le plan du véhicule
@@ -264,14 +280,15 @@ class ReservationController extends Controller
                     'montant_total' => $montantTotal,
                     'montant_avance' => 0,
                     'montant_restant' => $montantTotal,
+                    'res_part_payee' => (int) $request->input('part_payee', 100),
                     'date_limite_paiement' => now()->addMinutes(2),
                 ]);
 
                 // 3. Associer les voyageurs
                 foreach ($request->voyageurs as $vData) {
                     $voyageur = Voyageur::create([
-                        'voya_nom' => $vData['nom'],
-                        'voya_prenom' => $vData['prenom'],
+                        'voya_nom' => trim((string) ($vData['nom'] ?? '')) ?: null,
+                        'voya_prenom' => trim((string) ($vData['prenom'] ?? '')) ?: null,
                         'voya_age' => $vData['age'] ?? null,
                         'voya_cin' => $vData['cin'] ?? null,
                         'voya_phone' => $vData['phone'] ?? null,
@@ -316,6 +333,9 @@ class ReservationController extends Controller
                         'res_id' => $reservation->res_id,
                         'res_numero' => $reservation->res_numero,
                         'montant_total' => (float) $reservation->montant_total,
+                        'part_payee' => (int) $reservation->res_part_payee,
+                        'montant_a_payer' => Reservation::montantAPayer((float) $reservation->montant_total, (int) $reservation->res_part_payee),
+                        'reste_au_guichet' => round((float) $reservation->montant_total - Reservation::montantAPayer((float) $reservation->montant_total, (int) $reservation->res_part_payee), 2),
                         'date_limite_paiement' => $reservation->date_limite_paiement->toIso8601String()
                     ]
                 ]);
@@ -324,14 +344,16 @@ class ReservationController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur lors de la création de la réservation: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 400);
         }
     }
 
     /**
-     * Confirme le paiement et la réservation (Étape 5)
-     * POST /api/client/reservation/{id}/confirm
+     * Le client a payé et envoie sa référence (Étape 5) : la réservation passe
+     * « paiement à vérifier » (sièges gardés) et la compagnie est alertée.
+     * Le client n'attend pas : il sera notifié de la confirmation (ou du refus).
+     * POST /api/client/reservation/{id}/confirm  { type_paie_id, numero_paiement, part_payee? }
      */
     public function confirm(Request $request, int $id): JsonResponse
     {
@@ -344,17 +366,28 @@ class ReservationController extends Controller
             }
 
             if (now()->greaterThan($reservation->date_limite_paiement)) {
-                // Optionnel: libérer les sièges ici si pas fait par un cron
                 return response()->json(['statut' => false, 'message' => 'Le délai de confirmation est dépassé.'], 400);
             }
 
             $request->validate([
                 'type_paie_id' => 'required|integer|exists:types_paiement,type_paie_id',
-                'numero_paiement' => 'required|string|min:5|max:50'
+                'numero_paiement' => 'required|string|min:5|max:50',
+                'part_payee' => 'sometimes|integer|in:50,100',
             ]);
 
-            // Sanitisation : supprimer tout caractère non alphanumérique (sauf tirets)
-            $numeroPaiement = preg_replace('/[^a-zA-Z0-9\-]/', '', $request->numero_paiement);
+            // Le moyen choisi doit être un compte mobile money actif de la compagnie
+            $compId = $reservation->voyage->trajet->comp_id;
+            $moyenValide = DB::table('fandrio_app.compagnie_paiements')
+                ->where('comp_id', $compId)
+                ->where('type_paie_id', (int) $request->type_paie_id)
+                ->where('comp_paie_statut', 1)
+                ->exists();
+            if (!$moyenValide) {
+                return response()->json(['statut' => false, 'message' => 'Choisissez un des numéros de paiement de la compagnie.'], 422);
+            }
+
+            // Sanitisation : supprimer tout caractère non alphanumérique (sauf tirets et points)
+            $numeroPaiement = strtoupper(preg_replace('/[^a-zA-Z0-9.\-]/', '', $request->numero_paiement));
 
             if (strlen($numeroPaiement) < 5) {
                 return response()->json([
@@ -363,9 +396,9 @@ class ReservationController extends Controller
                 ], 422);
             }
 
-            // Vérifier l'unicité du numéro de référence
+            // Une référence ne sert qu'une fois (billets confirmés ou en vérification)
             $existe = Reservation::where('numero_paiement', $numeroPaiement)
-                ->where('res_statut', 2) // Seulement les confirmées
+                ->whereIn('res_statut', [Reservation::CONFIRMEE, Reservation::PAIEMENT_A_VERIFIER])
                 ->where('res_id', '!=', $reservation->res_id)
                 ->exists();
 
@@ -390,66 +423,77 @@ class ReservationController extends Controller
                 }
 
                 $reservation->update([
-                    'res_statut' => 2, // Confirmé
+                    'res_statut' => Reservation::PAIEMENT_A_VERIFIER,
                     'type_paie_id' => $request->type_paie_id,
                     'numero_paiement' => $numeroPaiement,
-                    'date_limite_paiement' => null // Délai levé
+                    'res_part_payee' => (int) $request->input('part_payee', $verrouillee->res_part_payee ?: 100),
+                    'res_paiement_soumis_le' => now(),
+                    'date_limite_paiement' => null, // plus d'expiration : la compagnie vérifie
                 ]);
 
-                // Marquer les sièges comme définitivement réservés (Statut 1)
-                $sieges = SiegeReserve::where('res_id', $reservation->res_id)->get();
-                foreach ($sieges as $siege) {
-                    $siege->update([
-                        'siege_statut' => 1,
-                        'expire_lock' => null
-                    ]);
-
-                    broadcast(new SiegeUpdated(
-                        $reservation->voyage_id,
-                        $siege->siege_numero,
-                        'reserve',
-                        $siege->utilisateur_id,
-                        ['siege' => $siege->siege_numero, 'statut' => 1, 'disponible' => false, 'utilisateur_id' => $siege->utilisateur_id, 'expire_lock' => null]
-                    ))->toOthers();
-                }
-
-                // NOTE : ne PAS incrémenter places_reservees ici.
-                // Le trigger SQL trigger_update_places_voyage l'a déjà fait à la création (INSERT)
-                // de la réservation dans store(). L'incrémenter ici causerait un double comptage.
+                // Sièges gardés pendant la vérification (non sélectionnables par les autres)
+                SiegeReserve::where('res_id', $reservation->res_id)->update(['siege_statut' => 1, 'expire_lock' => null]);
             });
 
-            // Notifier l'admin compagnie
+            $service = app(PaiementReservationService::class);
+            $service->diffuser($reservation, SiegeReserve::where('res_id', $reservation->res_id)->pluck('siege_numero')->all(), 'reserve');
+
+            // Alerter tout de suite les admins de la compagnie (notification rouge)
             try {
-                $reservation->load(['voyage.trajet.provinceDepart', 'voyage.trajet.provinceArrivee', 'utilisateur']);
-                $voyage = $reservation->voyage;
-                $client = $reservation->utilisateur;
-                $clientNom = ($client->util_prenom ?? '') . ' ' . ($client->util_nom ?? '');
-                $depart = $voyage->trajet->provinceDepart->pro_nom ?? 'N/A';
-                $arrivee = $voyage->trajet->provinceArrivee->pro_nom ?? 'N/A';
-                $voyageInfo = "{$depart} → {$arrivee} ({$voyage->voyage_date->format('d/m/Y')})";
-                
-                NotificationService::notifierAdminReservation(
-                    $voyage->trajet->comp_id,
-                    $reservation->res_id,
-                    trim($clientNom),
-                    $voyageInfo
+                [$voyageInfo, $clientNom] = $service->infos($reservation);
+                $montant = Reservation::montantAPayer((float) $reservation->montant_total, (int) $reservation->res_part_payee);
+                $operateur = \App\Models\Paiements\TypePaiement::where('type_paie_id', $reservation->type_paie_id)->value('type_paie_nom');
+                $places = (int) $reservation->nb_voyageurs > 1 ? "{$reservation->nb_voyageurs} places" : '1 place';
+                NotificationService::notifierAdminsCompagnie(
+                    (int) $reservation->voyage->trajet->comp_id,
+                    NotificationService::TYPE_PAIEMENT_A_VERIFIER,
+                    '⚠️ Paiement à vérifier',
+                    "{$clientNom} a payé {$service->ariary($montant)} par {$operateur} (référence {$numeroPaiement}) pour {$places} : {$voyageInfo}. "
+                        . 'Comparez avec le SMS reçu puis touchez « Confirmer le paiement ».',
+                    ['res_id' => $reservation->res_id]
                 );
-                NotificationService::notifierClientReservationConfirmee($reservation->util_id, $reservation->res_id, $voyageInfo);
             } catch (\Exception $notifError) {
-                Log::warning('Notification admin failed: ' . $notifError->getMessage());
+                Log::warning('Notification paiement à vérifier : ' . $notifError->getMessage());
             }
 
             return response()->json([
                 'statut' => true,
-                'message' => 'Réservation confirmée avec succès.'
+                'message' => 'Paiement envoyé. La compagnie le vérifie : vous recevrez une notification dès que votre billet est prêt.',
+                'data' => ['statut' => Reservation::PAIEMENT_A_VERIFIER] + $this->resumePaiement($reservation->fresh()),
             ]);
 
+        } catch (\Illuminate\Validation\ValidationException $e) {
+            throw $e;
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
                 'message' => 'Erreur lors de la confirmation: ' . $this->messageErreur($e)
             ], 400);
         }
+    }
+
+    /** Résumé du paiement d'une réservation pour les écrans du client. */
+    private function resumePaiement(Reservation $res): array
+    {
+        $aPayer = Reservation::montantAPayer((float) $res->montant_total, (int) ($res->res_part_payee ?: 100));
+        return [
+            'part_payee' => (int) ($res->res_part_payee ?: 100),
+            'montant_paye' => (int) $res->res_statut === Reservation::CONFIRMEE ? (float) $res->montant_avance : $aPayer,
+            'reste_a_payer' => (int) $res->res_statut === Reservation::CONFIRMEE
+                ? (float) $res->montant_restant
+                : round((float) $res->montant_total - $aPayer, 2),
+            'reference_paiement' => $res->numero_paiement,
+            'motif_refus' => (int) $res->res_statut === Reservation::PAIEMENT_REFUSE ? $res->res_paiement_refus_motif : null,
+            'statut_label' => match ((int) $res->res_statut) {
+                1 => 'En attente de paiement',
+                2 => 'Confirmé',
+                3 => 'Paiement en vérification',
+                4 => 'Annulé',
+                6 => 'Annulé par vous',
+                7 => 'Paiement non confirmé',
+                default => 'Abandonné',
+            },
+        ];
     }
 
     /**
@@ -631,10 +675,13 @@ class ReservationController extends Controller
                 'compagnie' => $reservation->voyage->trajet->compagnie->comp_nom ?? '',
                 'nb_voyageurs' => $reservation->nb_voyageurs,
                 'montant_total' => (float) $reservation->montant_total,
+                'reste_a_payer' => (float) $reservation->montant_restant,
                 'paiement' => $typePaiement ? $typePaiement->type_paie_nom : null,
                 'sieges' => $reservation->voyageurs->pluck('pivot.place_numero')->values()->toArray(),
                 'confirme_le' => $reservation->updated_at->format('Y-m-d H:i:s'),
             ]);
+
+            $confirme = (int) $reservation->res_statut === Reservation::CONFIRMEE;
 
             return response()->json([
                 'statut' => true,
@@ -643,6 +690,7 @@ class ReservationController extends Controller
                         'id' => $reservation->res_id,
                         'numero' => $reservation->res_numero,
                         'statut' => $reservation->res_statut,
+                        'billet_pret' => $confirme,
                         'montant' => $reservation->montant_total,
                         'nb_voyageurs' => $reservation->nb_voyageurs,
                         'date_reservation' => $reservation->created_at->format('d/m/Y H:i'),
@@ -650,8 +698,9 @@ class ReservationController extends Controller
                             'type' => $typePaiement->type_paie_nom,
                             'numero' => $reservation->numero_paiement,
                         ] : null,
-                        'qr_data' => base64_encode($qrData),
-                    ],
+                        // Le QR code n'existe qu'une fois le paiement vérifié par la compagnie
+                        'qr_data' => $confirme ? base64_encode($qrData) : null,
+                    ] + $this->resumePaiement($reservation),
                     'voyage' => [
                         'depart' => $reservation->voyage->trajet->provinceDepart->pro_nom,
                         'arrivee' => $reservation->voyage->trajet->provinceArrivee->pro_nom,
@@ -662,7 +711,7 @@ class ReservationController extends Controller
                     ],
                     'voyageurs' => $reservation->voyageurs->map(function($v) {
                         return [
-                            'nom' => $v->voya_prenom . ' ' . $v->voya_nom,
+                            'nom' => trim($v->voya_prenom . ' ' . $v->voya_nom),
                             'siege' => $v->pivot->place_numero,
                         ];
                     }),

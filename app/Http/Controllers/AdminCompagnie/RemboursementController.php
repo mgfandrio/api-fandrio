@@ -12,13 +12,15 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Gestion des remboursements clients par la compagnie.
+ * Remboursements des clients quand la COMPAGNIE annule un voyage (obligatoire).
+ * Un client qui annule lui-même n'est pas remboursé.
  *
- * Cycle de vie d'un remboursement :
- *   res_remb_statut = 0 : non applicable (pas de paiement reçu)
- *                  = 1 : en attente (à traiter par la compagnie)
- *                  = 2 : traité (référence transaction enregistrée)
- *                  = 3 : refusé (cas exceptionnel + motif)
+ * Cycle de vie (res_remb_statut) :
+ *   1 : à rembourser — la compagnie envoie l'argent puis saisit la référence ;
+ *   2 : remboursé — le client doit confirmer « reçu » (rappel chaque jour) ;
+ *       « pas reçu » → retour à 1 (la compagnie est alertée, FANDRIO voit le litige) ;
+ *   4 : reçu — confirmé par le client (ou billet du guichet remboursé en main propre) ;
+ *   3 : refusé — ancien statut, n'est plus possible.
  */
 class RemboursementController extends Controller
 {
@@ -35,7 +37,7 @@ class RemboursementController extends Controller
      * Liste paginée des remboursements de la compagnie, avec filtres.
      *
      * Query params :
-     *   - statut : 'en_attente' | 'traites' | 'refuses' | 'all'  (défaut : en_attente)
+     *   - statut : 'en_attente' (à rembourser) | 'traites' (attente du client) | 'recus' | 'all'  (défaut : en_attente)
      *   - search : recherche sur res_numero ou nom client
      *   - per_page : défaut 15
      */
@@ -56,11 +58,11 @@ class RemboursementController extends Controller
                 ->where('res_remb_statut', '>', 0);
 
             if ($statut === 'en_attente') {
-                $query->where('res_remb_statut', 1);
+                $query->where('res_remb_statut', Reservation::REMB_A_FAIRE);
             } elseif ($statut === 'traites') {
-                $query->where('res_remb_statut', 2);
-            } elseif ($statut === 'refuses') {
-                $query->where('res_remb_statut', 3);
+                $query->where('res_remb_statut', Reservation::REMB_FAIT);
+            } elseif ($statut === 'recus') {
+                $query->whereIn('res_remb_statut', [Reservation::REMB_RECU, Reservation::REMB_REFUSE]);
             }
 
             if ($search !== '') {
@@ -98,16 +100,21 @@ class RemboursementController extends Controller
                     ],
                     'montant' => (float) ($r->res_remb_montant ?? $r->montant_avance),
                     'statut' => $r->res_remb_statut,
+                    'statut_label' => match ((int) $r->res_remb_statut) {
+                        1 => (int) $r->res_remb_contestations > 0 ? 'Le client n\'a rien reçu' : 'À rembourser',
+                        2 => 'En attente de confirmation du client',
+                        4 => 'Reçu par le client',
+                        default => 'Refusé (ancien)',
+                    },
+                    'contestations' => (int) $r->res_remb_contestations,
+                    'confirme_le' => $r->res_remb_confirme_le?->format('d/m/Y H:i'),
+                    'canal' => (int) $r->res_canal === Reservation::CANAL_GUICHET ? 'guichet' : 'en_ligne',
                     'date_traitement' => $r->res_remb_date?->format('d/m/Y H:i'),
                     'reference' => $r->res_remb_reference,
                     'note' => $r->res_remb_note,
                     // Pourquoi rembourser : voyage annulé par la compagnie, ou paiement arrivé après le délai
                     // (motif enregistré à la création ; repli sur l'état du voyage pour les anciennes lignes)
-                    'motif' => match ((int) $r->res_remb_motif) {
-                        Reservation::REMB_VOYAGE_ANNULE => 'voyage_annule',
-                        Reservation::REMB_PAIEMENT_TARDIF => 'paiement_tardif',
-                        default => (int) ($r->voyage?->voyage_statut) === 4 ? 'voyage_annule' : 'paiement_tardif',
-                    },
+                    'motif' => (int) $r->res_remb_motif === Reservation::REMB_PAIEMENT_TARDIF ? 'paiement_tardif' : 'voyage_annule',
                     // Où renvoyer l'argent : moyen et numéro utilisés pour payer
                     'paiement' => [
                         'type' => $r->type_paie_id ? ($typesPaiement[$r->type_paie_id] ?? null) : null,
@@ -147,19 +154,15 @@ class RemboursementController extends Controller
             $base = Reservation::whereHas('voyage.trajet', fn($q) => $q->where('comp_id', $compagnieId))
                 ->where('res_remb_statut', '>', 0);
 
+            $bloc = fn(array $statuts) => [
+                'nombre' => (clone $base)->whereIn('res_remb_statut', $statuts)->count(),
+                'montant' => (float) (clone $base)->whereIn('res_remb_statut', $statuts)->sum('res_remb_montant'),
+            ];
             $stats = [
-                'en_attente' => [
-                    'nombre' => (clone $base)->where('res_remb_statut', 1)->count(),
-                    'montant' => (float) (clone $base)->where('res_remb_statut', 1)->sum('res_remb_montant'),
-                ],
-                'traites' => [
-                    'nombre' => (clone $base)->where('res_remb_statut', 2)->count(),
-                    'montant' => (float) (clone $base)->where('res_remb_statut', 2)->sum('res_remb_montant'),
-                ],
-                'refuses' => [
-                    'nombre' => (clone $base)->where('res_remb_statut', 3)->count(),
-                    'montant' => (float) (clone $base)->where('res_remb_statut', 3)->sum('res_remb_montant'),
-                ],
+                'en_attente' => $bloc([Reservation::REMB_A_FAIRE]),
+                'non_recus' => (clone $base)->where('res_remb_statut', Reservation::REMB_A_FAIRE)->where('res_remb_contestations', '>', 0)->count(),
+                'traites' => $bloc([Reservation::REMB_FAIT]),
+                'recus' => $bloc([Reservation::REMB_RECU, Reservation::REMB_REFUSE]),
             ];
 
             return response()->json(['statut' => true, 'data' => $stats]);
@@ -172,6 +175,8 @@ class RemboursementController extends Controller
     /**
      * POST /adminCompagnie/remboursements/{resId}/marquer-traite
      * Body : { reference: string, note?: string }
+     * Le client doit ensuite confirmer la réception (billet en ligne). Billet vendu au
+     * guichet : remboursé en main propre, considéré comme reçu.
      */
     public function marquerTraite(Request $request, int $resId): JsonResponse
     {
@@ -193,18 +198,25 @@ class RemboursementController extends Controller
                 if ($reservation->res_remb_statut !== 1) {
                     return response()->json([
                         'statut' => false,
-                        'message' => 'Ce remboursement n\'est pas en attente.',
+                        'message' => 'Ce remboursement n\'est pas à faire (déjà enregistré).',
                     ], 422);
                 }
 
+                $guichet = (int) $reservation->res_canal === Reservation::CANAL_GUICHET;
                 $reservation->update([
-                    'res_remb_statut' => 2,
+                    'res_remb_statut' => $guichet ? Reservation::REMB_RECU : Reservation::REMB_FAIT,
                     'res_remb_date' => now(),
-                    'res_remb_reference' => $request->input('reference'),
+                    'res_remb_reference' => trim((string) $request->input('reference')),
                     'res_remb_note' => $request->input('note'),
+                    'res_remb_par' => Auth::id(),
+                    'res_remb_confirme_le' => $guichet ? now() : null,
+                    'res_remb_relance_le' => now(),
                 ]);
+                if ($guichet) {
+                    return response()->json(['statut' => true, 'message' => 'Remboursement enregistré.']);
+                }
 
-                // Notifier le client
+                // Notifier le client : il doit confirmer la réception
                 try {
                     $depart = $reservation->voyage?->trajet?->provinceDepart?->pro_nom ?? 'N/A';
                     $arrivee = $reservation->voyage?->trajet?->provinceArrivee?->pro_nom ?? 'N/A';
@@ -223,70 +235,11 @@ class RemboursementController extends Controller
 
                 return response()->json([
                     'statut' => true,
-                    'message' => 'Remboursement marqué comme traité.',
+                    'message' => 'Remboursement enregistré. Le client va confirmer qu\'il l\'a bien reçu.',
                 ]);
             });
         } catch (\Exception $e) {
             Log::error('marquerTraite error: ' . $e->getMessage());
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /**
-     * POST /adminCompagnie/remboursements/{resId}/refuser
-     * Body : { motif: string }
-     */
-    public function refuser(Request $request, int $resId): JsonResponse
-    {
-        $request->validate([
-            'motif' => 'required|string|min:5|max:500',
-        ]);
-
-        try {
-            $compagnieId = $this->getCompagnieUtilisateur();
-
-            return DB::transaction(function () use ($request, $resId, $compagnieId) {
-                $reservation = Reservation::with(['utilisateur', 'voyage.trajet.provinceDepart', 'voyage.trajet.provinceArrivee'])
-                    ->whereHas('voyage.trajet', fn($q) => $q->where('comp_id', $compagnieId))
-                    ->where('res_id', $resId)
-                    ->lockForUpdate()
-                    ->firstOrFail();
-
-                if ($reservation->res_remb_statut !== 1) {
-                    return response()->json([
-                        'statut' => false,
-                        'message' => 'Ce remboursement n\'est pas en attente.',
-                    ], 422);
-                }
-
-                $reservation->update([
-                    'res_remb_statut' => 3,
-                    'res_remb_date' => now(),
-                    'res_remb_note' => $request->input('motif'),
-                ]);
-
-                try {
-                    $depart = $reservation->voyage?->trajet?->provinceDepart?->pro_nom ?? 'N/A';
-                    $arrivee = $reservation->voyage?->trajet?->provinceArrivee?->pro_nom ?? 'N/A';
-                    $voyageInfo = "{$depart} → {$arrivee} le " . ($reservation->voyage?->voyage_date?->format('d/m/Y') ?? '');
-
-                    NotificationService::notifierClientRemboursementRefuse(
-                        (int) $reservation->util_id,
-                        (int) $reservation->res_id,
-                        $voyageInfo,
-                        $request->input('motif')
-                    );
-                } catch (\Exception $notifError) {
-                    Log::warning('Notif remboursement refusé failed: ' . $notifError->getMessage());
-                }
-
-                return response()->json([
-                    'statut' => true,
-                    'message' => 'Remboursement refusé.',
-                ]);
-            });
-        } catch (\Exception $e) {
-            Log::error('refuser remboursement error: ' . $e->getMessage());
             return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }

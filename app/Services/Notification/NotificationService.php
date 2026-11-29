@@ -9,6 +9,23 @@ use App\Models\Utilisateurs\Utilisateur;
 
 class NotificationService
 {
+    /** Types de notification (notif_type) ajoutés avec le paiement vérifié */
+    public const TYPE_PAIEMENT_CONFIRME = 12;          // client : paiement confirmé, billet prêt
+    public const TYPE_PAIEMENT_A_VERIFIER = 20;        // compagnie : paiement à vérifier (urgent)
+    public const TYPE_PAIEMENT_REFUSE = 21;            // client : paiement non trouvé (urgent)
+    public const TYPE_REMBOURSEMENT_A_CONFIRMER = 22;  // client : remboursement effectué, à confirmer (urgent)
+    public const TYPE_REMBOURSEMENT_A_FAIRE = 23;      // compagnie : remboursement à faire / non reçu (urgent)
+    public const TYPE_COMMISSION_DECLAREE = 24;        // admin système : versement de commission à vérifier
+    public const TYPE_COMMISSION_REFUSEE = 25;         // compagnie : versement de commission non trouvé (urgent)
+
+    /** Notifications à afficher en rouge (téléphone et écrans) : une action est attendue. */
+    public const TYPES_URGENTS = [20, 21, 22, 23, 24, 25];
+
+    public static function estUrgent(int $type): bool
+    {
+        return in_array($type, self::TYPES_URGENTS, true);
+    }
+
     /**
      * Créer et envoyer une notification
      */
@@ -182,9 +199,21 @@ class NotificationService
             'destinataire_type' => 1, // utilisateur
             'destinataire_id' => $utilId,
             'titre' => 'Voyage annulé',
-            'message' => "Votre voyage {$voyageInfo} a été annulé par la compagnie. Un remboursement sera effectué prochainement.",
+            'message' => "Votre voyage {$voyageInfo} a été annulé par la compagnie. Si vous aviez payé, la compagnie doit vous rembourser : vous serez prévenu dès que c'est fait.",
             'res_id' => $resId,
         ]);
+    }
+
+    /**
+     * La compagnie a annulé un voyage : elle doit rembourser ses clients (obligatoire).
+     */
+    public static function notifierRemboursementsAFaire(int $compId, int $nb, float $montant, string $voyageInfo): void
+    {
+        $montantFormate = number_format($montant, 0, ',', ' ');
+        self::notifierAdminsCompagnie($compId, self::TYPE_REMBOURSEMENT_A_FAIRE,
+            '⚠️ Clients à rembourser',
+            "Voyage annulé {$voyageInfo} : {$nb} client" . ($nb > 1 ? 's' : '') . " à rembourser ({$montantFormate} Ar au total). "
+                . "Envoyez l'argent sur leur numéro, puis saisissez la référence dans Remboursements.");
     }
 
     /**
@@ -225,61 +254,21 @@ class NotificationService
     }
 
     /**
-     * Notifier un client que son remboursement a été effectué par la compagnie.
+    * Notifier un client que la compagnie l'a remboursé : il doit confirmer la réception.
      */
-    public static function notifierClientRemboursementTraite(int $utilId, int $resId, float $montant, string $voyageInfo, ?string $reference = null): void
+    public static function notifierClientRemboursementTraite(int $utilId, int $resId, float $montant, string $voyageInfo, ?string $reference = null, bool $rappel = false): void
     {
         $montantFormate = number_format($montant, 0, ',', ' ');
-        $refTxt = $reference ? " Réf. : {$reference}." : '';
+        $refTxt = $reference ? " (référence {$reference})" : '';
         self::envoyer([
-            'type' => 3,
+            'type' => self::TYPE_REMBOURSEMENT_A_CONFIRMER,
             'destinataire_type' => 1,
             'destinataire_id' => $utilId,
-            'titre' => '✅ Remboursement effectué',
-            'message' => "Votre remboursement de {$montantFormate} Ar pour le voyage {$voyageInfo} a été traité.{$refTxt}",
+            'titre' => $rappel ? 'Rappel : avez-vous reçu votre remboursement ?' : 'Remboursement envoyé — confirmez la réception',
+            'message' => "La compagnie indique vous avoir remboursé {$montantFormate} Ar{$refTxt} pour le voyage annulé {$voyageInfo}. "
+                . "Ouvrez Mes remboursements et touchez « Oui, reçu » ou « Non, rien reçu ».",
             'res_id' => $resId,
         ]);
-    }
-
-    /**
-     * Notifier un client que son paiement est arrivé après l'expiration de sa
-     * réservation (sièges déjà libérés) : il sera remboursé.
-     */
-    public static function notifierClientPaiementTardif(int $utilId, int $resId, float $montant, string $voyageInfo): void
-    {
-        $montantFormate = number_format($montant, 0, ',', ' ');
-        self::envoyer([
-            'type' => 3, // annulation (catégorie)
-            'destinataire_type' => 1,
-            'destinataire_id' => $utilId,
-            'titre' => 'Paiement reçu après expiration',
-            'message' => "Votre paiement de {$montantFormate} Ar pour le voyage {$voyageInfo} est arrivé après l'expiration du délai de réservation : vos sièges avaient déjà été libérés. Vous serez intégralement remboursé par la compagnie.",
-            'res_id' => $resId,
-        ]);
-    }
-
-    /**
-     * Notifier les admins compagnie qu'un paiement est arrivé après expiration
-     * de la réservation : un remboursement est à effectuer.
-     */
-    public static function notifierAdminPaiementTardif(int $compId, int $resId, string $clientNom, float $montant, string $voyageInfo): void
-    {
-        $montantFormate = number_format($montant, 0, ',', ' ');
-        $admins = Utilisateur::where('comp_id', $compId)
-            ->where('util_role', 2)
-            ->where('util_statut', 1)
-            ->get();
-
-        foreach ($admins as $admin) {
-            self::envoyer([
-                'type' => 3, // annulation (catégorie)
-                'destinataire_type' => 2,
-                'destinataire_id' => $admin->util_id,
-                'titre' => 'Remboursement à effectuer (paiement tardif)',
-                'message' => "{$clientNom} a payé {$montantFormate} Ar pour le voyage {$voyageInfo} après l'expiration de sa réservation. La réservation reste annulée : merci de procéder au remboursement (menu Remboursements).",
-                'res_id' => $resId,
-            ]);
-        }
     }
 
     /**
@@ -305,18 +294,4 @@ class NotificationService
         }
     }
 
-    /**
-     * Notifier un client que sa demande de remboursement a été refusée.
-     */
-    public static function notifierClientRemboursementRefuse(int $utilId, int $resId, string $voyageInfo, string $motif): void
-    {
-        self::envoyer([
-            'type' => 3,
-            'destinataire_type' => 1,
-            'destinataire_id' => $utilId,
-            'titre' => '❌ Remboursement refusé',
-            'message' => "Votre demande de remboursement pour le voyage {$voyageInfo} a été refusée. Motif : {$motif}. Pour plus d'informations, contactez la compagnie.",
-            'res_id' => $resId,
-        ]);
-    }
 }

@@ -212,7 +212,10 @@ class VersementController extends Controller
             'trajet' => ['id' => $v->traj_id ? (int) $v->traj_id : null, 'libelle' => $v->trajet_libelle],
             'date' => Carbon::parse($v->voyage_date)->toDateString(),
             'heure' => substr((string) $v->voyage_heure, 0, 5),
-            'taux_compagnie' => (float) $v->taux_compagnie,
+            'taux_compagnie' => $v->taux_compagnie !== null ? (float) $v->taux_compagnie : null,
+            // 1 : pourcentage par siège ; 2 : montant fixe par voyage
+            'mode_part' => (int) ($v->mode_part ?? 1),
+            'montant_fixe_compagnie' => $v->montant_fixe_compagnie !== null ? (float) $v->montant_fixe_compagnie : null,
             'nb_places' => (int) $v->nb_places,
             'nb_sieges' => (int) $v->nb_sieges,
             'remplissage' => (int) round($this->service->remplissage($v) * 100),

@@ -193,20 +193,18 @@ class CommissionController extends Controller
                 ->select(
                     'c.comp_id',
                     'c.comp_nom',
-                    'c.comm_mode_versement',
                     'c.comm_seuil_voyages',
                     DB::raw('SUM(r.montant_total) as brut'),
                     DB::raw('COUNT(r.res_id) as nb_reservations'),
                     DB::raw('SUM(r.nb_voyageurs) as billets')
                 )
-                ->groupBy('c.comp_id', 'c.comp_nom', 'c.comm_mode_versement', 'c.comm_seuil_voyages')
+                ->groupBy('c.comp_id', 'c.comp_nom', 'c.comm_seuil_voyages')
                 ->orderByDesc('brut')
                 ->limit(10)
                 ->get()
                 ->map(fn($item) => [
                     'comp_id'              => $item->comp_id,
                     'comp_nom'             => $item->comp_nom,
-                    'mode_versement'       => $item->comm_mode_versement,
                     'seuil_voyages'        => (int)$item->comm_seuil_voyages,
                     'brut'                 => (float)$item->brut,
                     'commission'           => round((float)$item->brut * $this->tauxCommission, 2),
@@ -313,7 +311,6 @@ class CommissionController extends Controller
                     'compagnie' => [
                         'comp_id'            => $compagnie->comp_id,
                         'comp_nom'           => $compagnie->comp_nom,
-                        'mode_versement'     => $compagnie->comm_mode_versement,
                         'seuil_voyages'      => (int)$compagnie->comm_seuil_voyages,
                     ],
                     'totaux' => [
@@ -347,20 +344,16 @@ class CommissionController extends Controller
                     'c.comp_nom',
                     'c.comp_statut',
                     'c.comp_suspendu_commission',
-                    'c.comm_mode_versement',
                     'c.comm_seuil_voyages',
                     DB::raw('SUM(r.montant_total) as brut'),
                     DB::raw('COUNT(r.res_id) as nb_reservations'),
                     DB::raw('SUM(r.nb_voyageurs) as billets')
                 )
-                ->groupBy('c.comp_id', 'c.comp_nom', 'c.comp_statut', 'c.comp_suspendu_commission', 'c.comm_mode_versement', 'c.comm_seuil_voyages');
+                ->groupBy('c.comp_id', 'c.comp_nom', 'c.comp_statut', 'c.comp_suspendu_commission', 'c.comm_seuil_voyages');
 
             // Filtres
             if ($request->filled('recherche')) {
                 $query->where('c.comp_nom', 'ILIKE', '%' . $request->recherche . '%');
-            }
-            if ($request->filled('mode')) {
-                $query->where('c.comm_mode_versement', $request->mode);
             }
             if ($request->boolean('suspendu')) {
                 $query->where('c.comp_suspendu_commission', true);
@@ -371,7 +364,6 @@ class CommissionController extends Controller
                 'comp_nom'           => $item->comp_nom,
                 'comp_statut'        => $item->comp_statut,
                 'suspendu'           => (bool)$item->comp_suspendu_commission,
-                'mode_versement'     => $item->comm_mode_versement,
                 'seuil_voyages'      => (int)$item->comm_seuil_voyages,
                 'brut'               => (float)$item->brut,
                 'commission'         => round((float)$item->brut * $this->tauxCommission, 2),
@@ -428,9 +420,8 @@ class CommissionController extends Controller
     }
 
     /**
-     * Paramètres de versement de la commission (réservé à l'admin système) :
-     * mode manuel/automatique et nombre de voyages par tranche.
-     * PATCH /admin/commissions/compagnies/{id}/versement
+     * Nombre de voyages par tranche de commission (réservé à l'admin système).
+     * PATCH /admin/commissions/compagnies/{id}/versement  { seuil }
      */
     public function updateVersement(Request $request, int $compagnieId): JsonResponse
     {
@@ -438,29 +429,16 @@ class CommissionController extends Controller
             $compagnie = Compagnie::findOrFail($compagnieId);
 
             $donnees = $request->validate([
-                'mode'  => 'sometimes|string|in:manuel,automatique',
-                'seuil' => 'sometimes|integer|min:1|max:100',
-            ], [], ['mode' => 'mode de versement', 'seuil' => 'nombre de voyages']);
+                'seuil' => 'required|integer|min:1|max:100',
+            ], [], ['seuil' => 'nombre de voyages']);
 
-            $avant = ['mode' => $compagnie->comm_mode_versement, 'seuil' => (int) $compagnie->comm_seuil_voyages];
-            if (isset($donnees['mode'])) {
-                $compagnie->comm_mode_versement = $donnees['mode'];
-            }
-            if (isset($donnees['seuil'])) {
-                $compagnie->comm_seuil_voyages = $donnees['seuil'];
-            }
+            $avant = (int) $compagnie->comm_seuil_voyages;
+            $compagnie->comm_seuil_voyages = $donnees['seuil'];
             $compagnie->save();
 
-            $changements = [];
-            if ($avant['mode'] !== $compagnie->comm_mode_versement) {
-                $changements[] = 'mode ' . ($compagnie->comm_mode_versement === 'automatique' ? 'automatique' : 'manuel');
-            }
-            if ($avant['seuil'] !== (int) $compagnie->comm_seuil_voyages) {
-                $changements[] = "versement tous les {$compagnie->comm_seuil_voyages} voyages (avant : {$avant['seuil']})";
-            }
-            if ($changements) {
+            if ($avant !== (int) $compagnie->comm_seuil_voyages) {
                 $this->commissions()->journaliser($compagnie->comp_id, 'parametres',
-                    'Paramètres modifiés : ' . implode(', ', $changements) . '.', null, $request->user()->util_id,
+                    "Paramètres modifiés : versement tous les {$compagnie->comm_seuil_voyages} voyages (avant : {$avant}).", null, $request->user()->util_id,
                     \App\Models\Commissions\CollecteJournal::ACTEUR_ADMIN);
                 // Seuil abaissé : des tranches peuvent être dues tout de suite
                 $this->commissions()->genererTranches($compagnie->fresh());
@@ -472,7 +450,6 @@ class CommissionController extends Controller
                 'data'    => [
                     'comp_id'           => $compagnie->comp_id,
                     'comp_nom'          => $compagnie->comp_nom,
-                    'mode_versement'    => $compagnie->comm_mode_versement,
                     'seuil_voyages'     => (int) $compagnie->comm_seuil_voyages,
                     'commission_active' => $compagnie->comm_actif,
                 ]
@@ -482,6 +459,72 @@ class CommissionController extends Controller
         } catch (\Exception $e) {
             return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
         }
+    }
+
+    /**
+     * Vue globale : ce qui est dû (pas encore collecté) et ce qui est déjà dans le portefeuille FANDRIO.
+     * GET /admin/commissions/vue-globale
+     */
+    public function vueGlobale(): JsonResponse
+    {
+        try {
+            return response()->json(['statut' => true, 'data' => $this->commissions()->vueGlobale()]);
+        } catch (\Exception $e) {
+            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+        }
+    }
+
+    /**
+     * Comptes mobile money de FANDRIO où les compagnies versent la commission.
+     * GET /admin/comptes-fandrio
+     */
+    public function comptesFandrio(): JsonResponse
+    {
+        $types = TypePaiement::where('type_paie_type', 1)->where('type_paie_statut', 1)->orderBy('type_paie_nom')
+            ->get(['type_paie_id', 'type_paie_nom'])
+            ->map(fn ($t) => ['id' => $t->type_paie_id, 'nom' => $t->type_paie_nom]);
+
+        return response()->json(['statut' => true, 'data' => [
+            'comptes'    => $this->commissions()->comptesFandrio(false),
+            'operateurs' => $types,
+        ]]);
+    }
+
+    /**
+     * Enregistre les comptes FANDRIO (un par opérateur).
+     * PUT /admin/comptes-fandrio  { comptes: [{type_paie_id, numero, titulaire, actif}] }
+     */
+    public function enregistrerComptesFandrio(Request $request): JsonResponse
+    {
+        $donnees = $request->validate([
+            'comptes'                => 'present|array|max:10',
+            'comptes.*.type_paie_id' => 'required|integer|distinct|exists:types_paiement,type_paie_id',
+            'comptes.*.numero'       => ['required', 'string', new \App\Rules\TelephoneMalgache],
+            'comptes.*.titulaire'    => 'required|string|min:2|max:100',
+            'comptes.*.actif'        => 'sometimes|boolean',
+        ], [], [
+            'comptes.*.numero' => 'numéro', 'comptes.*.titulaire' => 'nom du titulaire', 'comptes.*.type_paie_id' => 'opérateur',
+        ]);
+
+        DB::transaction(function () use ($donnees) {
+            $ids = collect($donnees['comptes'])->pluck('type_paie_id')->all();
+            DB::table('fandrio_app.plateforme_comptes')->whereNotIn('type_paie_id', $ids ?: [0])->delete();
+            foreach ($donnees['comptes'] as $c) {
+                DB::table('fandrio_app.plateforme_comptes')->updateOrInsert(
+                    ['type_paie_id' => $c['type_paie_id']],
+                    [
+                        'pc_numero'    => \App\Rules\TelephoneMalgache::nettoyer($c['numero']),
+                        'pc_titulaire' => trim($c['titulaire']),
+                        'pc_actif'     => $c['actif'] ?? true,
+                        'updated_at'   => now(),
+                    ]
+                );
+            }
+        });
+
+        return response()->json(['statut' => true, 'message' => 'Comptes FANDRIO enregistrés.', 'data' => [
+            'comptes' => $this->commissions()->comptesFandrio(false),
+        ]]);
     }
 
     /**
@@ -599,27 +642,51 @@ class CommissionController extends Controller
     }
 
     /**
-     * Confirmer une collecte
+     * Confirmer une collecte : versement déclaré par la compagnie et vérifié,
+     * ou argent reçu en dehors de l'application.
      */
     public function confirmerCollecte(Request $request, int $collecteId): JsonResponse
     {
         try {
             $collecte = Collecte::with('compagnie')->findOrFail($collecteId);
 
-            if ($collecte->coll_statut !== Collecte::EN_ATTENTE) {
+            if ((int) $collecte->coll_statut === Collecte::CONFIRMEE) {
                 return response()->json([
                     'statut'  => false,
                     'message' => 'Ce versement a déjà été confirmé.'
                 ], 422);
             }
 
-            $this->commissions()->marquerCollecteReglee($collecte, Collecte::MODE_MANUEL, null, $request->user()->util_id);
+            $this->commissions()->marquerCollecteReglee($collecte, (int) $request->user()->util_id);
 
             return response()->json([
                 'statut'  => true,
                 'message' => 'Versement confirmé. La compagnie a été prévenue.',
                 'data'    => $this->formaterCollecte($collecte->fresh()->load('compagnie')),
             ]);
+        } catch (\Exception $e) {
+            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+        }
+    }
+
+    /**
+     * Versement déclaré introuvable : la tranche redevient « à verser ».
+     * POST /admin/commissions/collectes/{id}/refuser  { motif }
+     */
+    public function refuserCollecte(Request $request, int $collecteId): JsonResponse
+    {
+        $donnees = $request->validate(['motif' => 'required|string|min:3|max:300'], [], ['motif' => 'motif']);
+        try {
+            $collecte = Collecte::with('compagnie')->findOrFail($collecteId);
+            $this->commissions()->refuserVersement($collecte, trim($donnees['motif']), (int) $request->user()->util_id);
+
+            return response()->json([
+                'statut'  => true,
+                'message' => 'Versement refusé. La compagnie a été prévenue.',
+                'data'    => $this->formaterCollecte($collecte->fresh()->load('compagnie')),
+            ]);
+        } catch (\RuntimeException $e) {
+            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
         } catch (\Exception $e) {
             return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
         }
@@ -635,8 +702,9 @@ class CommissionController extends Controller
         try {
             $collecte = Collecte::with('compagnie')->findOrFail($collecteId);
 
-            if ($collecte->coll_statut !== Collecte::EN_ATTENTE) {
-                return response()->json(['statut' => false, 'message' => 'Cette collecte est déjà payée.'], 422);
+            if ((int) $collecte->coll_statut !== Collecte::EN_ATTENTE) {
+                return response()->json(['statut' => false, 'message' => (int) $collecte->coll_statut === Collecte::DECLAREE
+                    ? 'La compagnie a déjà déclaré ce versement : vérifiez-le.' : 'Cette collecte est déjà payée.'], 422);
             }
 
             $cle = "relance_collecte_{$collecteId}";
@@ -713,7 +781,6 @@ class CommissionController extends Controller
                 'data'   => [
                     'collectes'       => $collectes,
                     'parametres'      => [
-                        'mode_versement' => $compagnie->comm_mode_versement,
                         'seuil_voyages'  => (int) $compagnie->comm_seuil_voyages,
                         'suspendu'       => (bool) $compagnie->comp_suspendu_commission,
                     ],

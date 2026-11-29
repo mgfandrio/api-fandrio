@@ -10,9 +10,10 @@ use Illuminate\Support\Facades\DB;
 /**
  * Versements aux chauffeurs des voitures de particuliers.
  *
- * Pour chaque siège vendu (billets encaissés : statuts 2 et 6, guichet et en ligne) :
+ * Pour chaque voyage (billets encaissés : statuts 2 et 6, guichet et en ligne) :
  *   - la commission FANDRIO (5 %) est retirée des ventes en ligne ;
- *   - la compagnie prend son pourcentage sur le reste ;
+ *   - la compagnie prend sa part sur le reste : un pourcentage par siège vendu (mode 1)
+ *     ou un montant fixe par voyage (mode 2, plafonné au montant à partager) ;
  *   - le chauffeur reçoit le solde.
  * Le versement d'un voyage est recalculé tant que la voiture n'est pas partie,
  * puis FIGÉ au départ (ou une fois le voyage passé) avec la photo de l'instant :
@@ -39,7 +40,9 @@ class VersementService
 
         $voyage = Voyage::with(['voiture.chauffeur', 'trajet.provinceDepart', 'trajet.provinceArrivee'])->find($voyageId);
         $voiture = $voyage?->voiture;
-        $estParticulier = $voiture && (int) $voiture->voit_proprietaire === 2 && $voiture->voit_taux_compagnie !== null;
+        $mode = (int) ($voiture?->voit_mode_part ?: 1);
+        $estParticulier = $voiture && (int) $voiture->voit_proprietaire === 2
+            && ($mode === 2 ? $voiture->voit_montant_compagnie !== null : $voiture->voit_taux_compagnie !== null);
 
         // Voyage annulé, ou voiture (re)devenue celle de la compagnie avant le départ : pas de versement
         if (!$voyage || (int) $voyage->voyage_statut === 4 || !$estParticulier) {
@@ -49,8 +52,9 @@ class VersementService
             return null;
         }
 
-        $taux = (float) $voiture->voit_taux_compagnie;
-        $montants = $this->calculer($voyageId, $taux);
+        $taux = $mode === 1 ? (float) $voiture->voit_taux_compagnie : null;
+        $fixe = $mode === 2 ? (float) $voiture->voit_montant_compagnie : null;
+        $montants = $this->calculer($voyageId, $taux, $fixe);
         $chauffeur = $voiture->chauffeur;
         $parti = $voyage->voyage_suivi !== null || (int) $voyage->voyage_statut === 3;
         $passe = Carbon::parse($voyage->voyage_date)->lt(today());
@@ -67,6 +71,8 @@ class VersementService
             'voyage_date' => Carbon::parse($voyage->voyage_date)->toDateString(),
             'voyage_heure' => substr((string) $voyage->voyage_heure_depart, 0, 8),
             'taux_compagnie' => $taux,
+            'mode_part' => $mode,
+            'montant_fixe_compagnie' => $fixe,
             'nb_places' => (int) ($voyage->places_disponibles ?: $voiture->voit_places),
             'vers_fige_le' => $parti || $passe ? now() : null,
             'updated_at' => now(),
@@ -102,8 +108,8 @@ class VersementService
         }
     }
 
-    /** Montants d'un voyage pour un pourcentage donné. */
-    public function calculer(int $voyageId, float $taux): array
+    /** Montants d'un voyage : pourcentage par siège ($taux) ou montant fixe par voyage ($fixe). */
+    public function calculer(int $voyageId, ?float $taux, ?float $fixe = null): array
     {
         $r = DB::table('fandrio_app.reservations')
             ->where('voyage_id', $voyageId)
@@ -116,7 +122,9 @@ class VersementService
         $ventes = round((float) $r->ventes, 2);
         $commission = round((float) $r->en_ligne * self::TAUX_FANDRIO, 2);
         $aPartager = $ventes - $commission;
-        $partCompagnie = round($aPartager * $taux / 100, 2);
+        $partCompagnie = $fixe !== null
+            ? round(min($fixe, max($aPartager, 0)), 2) // jamais plus que ce qui a été vendu
+            : round($aPartager * (float) $taux / 100, 2);
 
         return [
             'nb_sieges' => (int) $r->sieges,

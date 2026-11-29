@@ -17,7 +17,10 @@ class VoitureDTO
         public string $voit_categorie = 'classique',
         // Propriétaire : 1 compagnie, 2 particulier (versement au chauffeur)
         public int $voit_proprietaire = 1,
-        public ?float $voit_taux_compagnie = null
+        public ?float $voit_taux_compagnie = null,
+        // Voiture de particulier : 1 pourcentage par siège vendu, 2 montant fixe par voyage
+        public int $voit_mode_part = 1,
+        public ?float $voit_montant_compagnie = null
     ) {}
 
 
@@ -34,8 +37,16 @@ class VoitureDTO
             chauff_id: (int) $donnees['chauff_id'],
             voit_categorie: $donnees['voit_categorie'] ?? 'classique',
             voit_proprietaire: (int) ($donnees['voit_proprietaire'] ?? 1),
-            voit_taux_compagnie: (int) ($donnees['voit_proprietaire'] ?? 1) === 2 && isset($donnees['voit_taux_compagnie']) ? (float) $donnees['voit_taux_compagnie'] : null,
+            voit_taux_compagnie: self::particulier($donnees, 1) && isset($donnees['voit_taux_compagnie']) ? (float) $donnees['voit_taux_compagnie'] : null,
+            voit_mode_part: (int) ($donnees['voit_mode_part'] ?? 1),
+            voit_montant_compagnie: self::particulier($donnees, 2) && isset($donnees['voit_montant_compagnie']) ? (float) $donnees['voit_montant_compagnie'] : null,
         );
+    }
+
+    /** Voiture de particulier avec le mode de partage donné ? */
+    private static function particulier(array $d, int $mode): bool
+    {
+        return (int) ($d['voit_proprietaire'] ?? 1) === 2 && (int) ($d['voit_mode_part'] ?? 1) === $mode;
     }
 
 
@@ -68,7 +79,10 @@ class VoitureDTO
             'chauff_id'       => 'required|integer|exists:chauffeurs,chauff_id',
             'voit_categorie' => 'sometimes|string|in:classique,vip,premium',
             'voit_proprietaire' => 'sometimes|integer|in:1,2',
-            'voit_taux_compagnie' => 'required_if:voit_proprietaire,2|nullable|numeric|min:0|max:100',
+            'voit_mode_part' => 'sometimes|integer|in:1,2',
+            // Pourcentage par siège (mode 1) ou montant fixe par voyage (mode 2) : vérifiés par le service
+            'voit_taux_compagnie' => 'nullable|numeric|min:0|max:100',
+            'voit_montant_compagnie' => 'nullable|numeric|min:0|max:100000000',
         ];
     }
 
@@ -86,7 +100,10 @@ class VoitureDTO
             'chauff_id'       => 'sometimes|required|integer|exists:chauffeurs,chauff_id',
             'voit_categorie' => 'sometimes|string|in:classique,vip,premium',
             'voit_proprietaire' => 'sometimes|integer|in:1,2',
-            'voit_taux_compagnie' => 'required_if:voit_proprietaire,2|nullable|numeric|min:0|max:100',
+            'voit_mode_part' => 'sometimes|integer|in:1,2',
+            // Pourcentage par siège (mode 1) ou montant fixe par voyage (mode 2) : vérifiés par le service
+            'voit_taux_compagnie' => 'nullable|numeric|min:0|max:100',
+            'voit_montant_compagnie' => 'nullable|numeric|min:0|max:100000000',
         ];
     }
 
@@ -105,6 +122,8 @@ class VoitureDTO
             'voit_categorie' => $this->voit_categorie,
             'voit_proprietaire' => $this->voit_proprietaire,
             'voit_taux_compagnie' => $this->voit_taux_compagnie,
+            'voit_mode_part' => $this->voit_mode_part,
+            'voit_montant_compagnie' => $this->voit_montant_compagnie,
         ], function ($valeur) {
             return $valeur !== null && $valeur !== '';
         });

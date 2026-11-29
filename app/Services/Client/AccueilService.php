@@ -229,7 +229,8 @@ class AccueilService
     /** Voyages réservables maintenant : programmés, actifs, pas encore partis, avec des places. */
     private function voyagesVisibles()
     {
-        $maintenant = now();
+        // Réservable en ligne jusqu'à 2 h avant le départ (ensuite : guichet uniquement)
+        $maintenant = now()->addHours(\App\Models\Reservation\Reservation::HEURES_FERMETURE_EN_LIGNE);
         return Voyage::query()
             ->join('fandrio_app.trajets as t', 'voyages.traj_id', '=', 't.traj_id')
             ->join('fandrio_app.compagnies as c', 't.comp_id', '=', 'c.comp_id')

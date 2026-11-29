@@ -20,6 +20,7 @@ DROP TABLE IF EXISTS fandrio_app.plan_sieges CASCADE;
 DROP TABLE IF EXISTS fandrio_app.audit_places CASCADE;
 DROP TABLE IF EXISTS fandrio_app.demandes_partenaires CASCADE;
 DROP TABLE IF EXISTS fandrio_app.collecte_journal CASCADE;
+DROP TABLE IF EXISTS fandrio_app.plateforme_comptes CASCADE;
 DROP TABLE IF EXISTS fandrio_app.collectes CASCADE;
 DROP TABLE IF EXISTS fandrio_app.commissions CASCADE;
 DROP TABLE IF EXISTS fandrio_app.factures CASCADE;
@@ -73,33 +74,23 @@ CREATE TABLE fandrio_app.compagnies (
     comp_email VARCHAR(100),
     comp_adresse TEXT,
     comp_localisation INTEGER REFERENCES fandrio_app.provinces(pro_id) ON DELETE SET NULL,
-    comm_mode_versement VARCHAR(12) NOT NULL DEFAULT 'manuel',
     comm_seuil_voyages INTEGER NOT NULL DEFAULT 5,
     comm_actif BOOLEAN DEFAULT TRUE,
     comp_mode_vip BOOLEAN DEFAULT FALSE,
     comp_mode_premium BOOLEAN DEFAULT FALSE,
     comp_suspendu_commission BOOLEAN NOT NULL DEFAULT FALSE,
-    -- Identifiants PAPI de la compagnie (flux billet). Chiffrés au niveau applicatif, jamais exposés par l'API.
-    comp_papi_api_key TEXT NULL,
-    comp_papi_webhook_secret TEXT NULL,
-    comp_papi_actif BOOLEAN NOT NULL DEFAULT FALSE,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT chk_mode_versement CHECK (comm_mode_versement IN ('manuel', 'automatique')),
     CONSTRAINT chk_seuil_voyages CHECK (comm_seuil_voyages BETWEEN 1 AND 100)
 );
 
 COMMENT ON TABLE fandrio_app.compagnies IS 'Table des compagnies de transport';
 COMMENT ON COLUMN fandrio_app.compagnies.comp_localisation IS 'ID de la province qui sert de localisation principale à la compagnie';
-COMMENT ON COLUMN fandrio_app.compagnies.comm_mode_versement IS 'manuel : la compagnie clique « Verser la commission » ; automatique : le lien de paiement est envoyé dès que la tranche est atteinte';
 COMMENT ON COLUMN fandrio_app.compagnies.comm_seuil_voyages IS 'Nombre de voyages terminés (avec ventes en ligne) par tranche de commission';
 COMMENT ON COLUMN fandrio_app.compagnies.comm_actif IS 'Active/désactive le calcul de commission pour cette compagnie';
 COMMENT ON COLUMN fandrio_app.compagnies.comp_mode_vip IS 'Autorise la compagnie à créer des trajets/voitures de catégorie VIP (activé par le super-admin)';
 COMMENT ON COLUMN fandrio_app.compagnies.comp_mode_premium IS 'Autorise la compagnie à créer des trajets/voitures de catégorie Premium (activé par le super-admin)';
 COMMENT ON COLUMN fandrio_app.compagnies.comp_suspendu_commission IS 'TRUE si la compagnie est suspendue pour commission impayée (voyages cachés de la recherche client)';
-COMMENT ON COLUMN fandrio_app.compagnies.comp_papi_api_key IS 'Clé API PAPI de la compagnie (chiffrée au niveau applicatif). Jamais exposée par l''API.';
-COMMENT ON COLUMN fandrio_app.compagnies.comp_papi_webhook_secret IS 'Secret de signature des webhooks PAPI de la compagnie (chiffré). Nullable.';
-COMMENT ON COLUMN fandrio_app.compagnies.comp_papi_actif IS 'Active le paiement en ligne PAPI pour cette compagnie (géré par le super-admin).';
 
 
 -- =============================================================================
@@ -137,14 +128,16 @@ COMMENT ON COLUMN fandrio_app.utilisateurs.util_mdp_provisoire IS 'Mot de passe 
 -- =============================================================================
 CREATE TABLE fandrio_app.voyageurs (
     voya_id SERIAL PRIMARY KEY,
-    voya_nom VARCHAR(100) NOT NULL,
-    voya_prenom VARCHAR(100) NOT NULL,
+    voya_nom VARCHAR(100) NULL,
+    voya_prenom VARCHAR(100) NULL,
     voya_age INTEGER CHECK (voya_age > 0 AND voya_age < 150),
     voya_cin VARCHAR(20) UNIQUE,
     voya_phone VARCHAR(20),
     voya_phone2 VARCHAR(20),
     util_id INTEGER NOT NULL REFERENCES fandrio_app.utilisateurs(util_id) ON DELETE CASCADE,
-    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    -- Nom OU prénom : un seul des deux suffit
+    CONSTRAINT voyageurs_nom_ou_prenom_check CHECK (COALESCE(btrim(voya_nom), '') <> '' OR COALESCE(btrim(voya_prenom), '') <> '')
 );
 
 COMMENT ON TABLE fandrio_app.voyageurs IS 'Table des voyageurs (passagers des réservations)';
@@ -188,12 +181,19 @@ CREATE TABLE fandrio_app.voitures (
     voit_proprietaire SMALLINT NOT NULL DEFAULT 1 CONSTRAINT voitures_proprietaire_check CHECK (voit_proprietaire IN (1, 2)),
     voit_taux_compagnie DECIMAL(5,2) NULL CONSTRAINT voitures_taux_compagnie_check
         CHECK (voit_taux_compagnie IS NULL OR (voit_taux_compagnie >= 0 AND voit_taux_compagnie <= 100)),
+    -- Part de la compagnie (voiture de particulier) : 1 pourcentage par siège vendu, 2 montant fixe par voyage
+    voit_mode_part SMALLINT NOT NULL DEFAULT 1 CONSTRAINT voitures_mode_part_check CHECK (voit_mode_part IN (1, 2)),
+    voit_montant_compagnie DECIMAL(12,2) NULL CONSTRAINT voitures_montant_compagnie_check
+        CHECK (voit_montant_compagnie IS NULL OR voit_montant_compagnie >= 0),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    CONSTRAINT voitures_particulier_taux_check CHECK (voit_proprietaire = 1 OR voit_taux_compagnie IS NOT NULL)
+    CONSTRAINT voitures_particulier_taux_check CHECK (voit_proprietaire = 1
+        OR (voit_mode_part = 1 AND voit_taux_compagnie IS NOT NULL)
+        OR (voit_mode_part = 2 AND voit_montant_compagnie IS NOT NULL))
 );
 
 COMMENT ON TABLE fandrio_app.voitures IS 'Table des véhicules des compagnies';
+COMMENT ON COLUMN fandrio_app.voitures.voit_montant_compagnie IS 'Montant fixe pris par la compagnie sur chaque voyage (mode 2) ; le reste revient à la voiture et au chauffeur';
 COMMENT ON COLUMN fandrio_app.voitures.voit_categorie IS 'Catégorie du véhicule (classique, vip, premium). Nécessite le mode correspondant activé sur la compagnie.';
 
 
@@ -332,7 +332,7 @@ CREATE TABLE fandrio_app.reservations (
     util_id INTEGER NOT NULL REFERENCES fandrio_app.utilisateurs(util_id) ON DELETE CASCADE,
     voyage_id INTEGER NOT NULL REFERENCES fandrio_app.voyages(voyage_id) ON DELETE CASCADE,
     res_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    res_statut INTEGER DEFAULT 1 CHECK (res_statut IN (1, 2, 4, 5, 6)), -- 1: en attente, 2: confirmée (payée), 4: annulée (remboursable), 5: abandonnée, 6: annulée par le client (non remboursée, commission due)
+    res_statut INTEGER DEFAULT 1 CONSTRAINT reservations_res_statut_check CHECK (res_statut IN (1, 2, 3, 4, 5, 6, 7)), -- 1: en attente, 2: confirmée (paiement vérifié), 3: paiement à vérifier par la compagnie, 4: annulée, 5: abandonnée, 6: annulée par le client (non remboursée, commission due), 7: paiement refusé
     nb_voyageurs INTEGER NOT NULL CHECK (nb_voyageurs > 0),
     montant_total DECIMAL(10,2) NOT NULL CHECK (montant_total > 0),
     montant_avance DECIMAL(10,2) DEFAULT 0 CHECK (montant_avance >= 0),
@@ -343,7 +343,7 @@ CREATE TABLE fandrio_app.reservations (
     date_annulation_possible TIMESTAMP,
     -- Suivi des remboursements (cas voyage annulé par la compagnie ou auto)
     res_remb_statut INTEGER NOT NULL DEFAULT 0
-        CHECK (res_remb_statut IN (0, 1, 2, 3)), -- 0: N/A, 1: en attente, 2: traité, 3: refusé
+        CONSTRAINT reservations_res_remb_statut_check CHECK (res_remb_statut IN (0, 1, 2, 3, 4)), -- 0: N/A, 1: à rembourser, 2: remboursé (le client doit confirmer), 3: refusé (ancien), 4: reçu
     res_remb_montant DECIMAL(10,2) NULL
         CHECK (res_remb_montant IS NULL OR res_remb_montant >= 0),
     res_remb_date TIMESTAMP NULL,
@@ -357,6 +357,23 @@ CREATE TABLE fandrio_app.reservations (
     coll_id INTEGER NULL, -- FK ajoutée après la création de la table collectes (voir plus bas)
     -- Canal de vente : 1 en ligne (application), 2 guichet (espèces, sans commission FANDRIO)
     res_canal SMALLINT NOT NULL DEFAULT 1 CONSTRAINT reservations_res_canal_check CHECK (res_canal IN (1, 2)),
+    -- Part payée à la réservation : 100 (tout) ou 50 (moitié, le reste au guichet le jour du voyage)
+    res_part_payee SMALLINT NOT NULL DEFAULT 100 CONSTRAINT reservations_res_part_payee_check CHECK (res_part_payee IN (50, 100)),
+    -- Paiement vérifié par la compagnie (référence mobile money comparée au SMS reçu)
+    res_paiement_soumis_le TIMESTAMP NULL,
+    res_paiement_verifie_le TIMESTAMP NULL,
+    res_paiement_verifie_par INTEGER NULL REFERENCES fandrio_app.utilisateurs(util_id) ON DELETE SET NULL,
+    res_paiement_refus_motif VARCHAR(300) NULL,
+    res_paiement_relances SMALLINT NOT NULL DEFAULT 0,
+    res_paiement_relance_le TIMESTAMP NULL,
+    -- Reste payé au guichet (« Marquer comme payé »)
+    res_reste_regle_le TIMESTAMP NULL,
+    res_reste_regle_par INTEGER NULL REFERENCES fandrio_app.utilisateurs(util_id) ON DELETE SET NULL,
+    -- Remboursement : qui l'a fait, confirmation du client, « pas reçu », rappels
+    res_remb_par INTEGER NULL REFERENCES fandrio_app.utilisateurs(util_id) ON DELETE SET NULL,
+    res_remb_confirme_le TIMESTAMP NULL,
+    res_remb_contestations SMALLINT NOT NULL DEFAULT 0,
+    res_remb_relance_le TIMESTAMP NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     CHECK (montant_avance <= montant_total),
@@ -366,7 +383,9 @@ CREATE TABLE fandrio_app.reservations (
 COMMENT ON TABLE fandrio_app.reservations IS 'Table des réservations effectuées';
 COMMENT ON COLUMN fandrio_app.reservations.numero_paiement IS 'Numéro de téléphone ou référence de transaction mobile money';
 COMMENT ON COLUMN fandrio_app.reservations.date_annulation_possible IS '3 jours avant le voyage';
-COMMENT ON COLUMN fandrio_app.reservations.res_remb_statut IS '0=Non applicable, 1=En attente, 2=Traité, 3=Refusé';
+COMMENT ON COLUMN fandrio_app.reservations.res_remb_statut IS '0 sans objet, 1 à rembourser, 2 remboursé (le client doit confirmer), 3 refusé (ancien), 4 reçu (confirmé par le client)';
+COMMENT ON COLUMN fandrio_app.reservations.res_part_payee IS 'Part payée à la réservation : 100 (tout) ou 50 (moitié, le reste au guichet le jour du voyage)';
+COMMENT ON COLUMN fandrio_app.reservations.res_remb_contestations IS 'Nombre de fois où le client a répondu « je n''ai rien reçu »';
 COMMENT ON COLUMN fandrio_app.reservations.res_remb_montant IS 'Montant à rembourser (généralement égal à montant_avance payé)';
 COMMENT ON COLUMN fandrio_app.reservations.res_remb_motif IS 'Motif du remboursement : 1=Voyage annulé, 2=Paiement arrivé trop tard (NULL si aucun remboursement)';
 COMMENT ON COLUMN fandrio_app.reservations.res_remb_date IS 'Date de traitement effectif du remboursement par la compagnie';
@@ -403,10 +422,13 @@ CREATE TABLE fandrio_app.paiements (
     paie_reference VARCHAR(100),
     paie_date TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     type_paie_id INTEGER NOT NULL REFERENCES fandrio_app.types_paiement(type_paie_id),
-    paie_commentaire TEXT
+    paie_commentaire TEXT,
+    -- Admin compagnie qui a reçu l'argent au guichet (NULL : paiement mobile money en ligne)
+    paie_encaisse_par INTEGER NULL REFERENCES fandrio_app.utilisateurs(util_id) ON DELETE SET NULL,
+    comp_id INTEGER NULL REFERENCES fandrio_app.compagnies(comp_id) ON DELETE CASCADE
 );
 
-COMMENT ON TABLE fandrio_app.paiements IS 'Table de l''historique des paiements';
+COMMENT ON TABLE fandrio_app.paiements IS 'Encaissements : paiement vérifié, vente au guichet (tout ou moitié), reste payé au guichet. La caisse du soir les additionne.';
 
 
 -- =============================================================================
@@ -430,7 +452,7 @@ CREATE TABLE fandrio_app.factures (
 -- =============================================================================
 CREATE TABLE fandrio_app.notifications (
     notif_id SERIAL PRIMARY KEY,
-    notif_type INTEGER NOT NULL CHECK (notif_type IN (1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19)),
+    notif_type INTEGER NOT NULL CONSTRAINT notifications_notif_type_check CHECK (notif_type IN (1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25)),
     -- 1: confirmation réservation client
     -- 2: rappel voyage (J-1, J-0)
     -- 3: annulation
@@ -447,6 +469,12 @@ CREATE TABLE fandrio_app.notifications (
     -- 17: partenariat ajouté ou retiré
     -- 18: rappel de versement à régler au chauffeur (admin compagnie)
     -- 19: nouvelle demande de partenariat depuis le site public (admin système)
+    -- 20: paiement client à vérifier (admin compagnie, urgent)
+    -- 21: paiement non trouvé par la compagnie (client, urgent)
+    -- 22: remboursement envoyé, à confirmer (client, urgent)
+    -- 23: remboursement à faire / non reçu par le client (admin compagnie, urgent)
+    -- 24: versement de commission déclaré, à vérifier (admin système)
+    -- 25: versement de commission non trouvé (admin compagnie, urgent)
     notif_destinataire_type INTEGER NOT NULL CHECK (notif_destinataire_type IN (1, 2, 3)), -- 1: utilisateur, 2: compagnie, 3: admin
     notif_destinataire_id INTEGER NOT NULL,
     notif_titre VARCHAR(200) NOT NULL,
@@ -493,21 +521,24 @@ CREATE TABLE fandrio_app.collectes (
     coll_taux DECIMAL(5,2) NOT NULL DEFAULT 5.00,
     coll_nb_reservations INTEGER NOT NULL DEFAULT 0,
     coll_nb_billets INTEGER NOT NULL DEFAULT 0,
-    coll_statut INTEGER NOT NULL DEFAULT 1, -- 1: en attente, 2: confirmée
+    coll_statut INTEGER NOT NULL DEFAULT 1, -- 1: à verser, 2: versée (confirmée par FANDRIO), 3: versement déclaré, à vérifier
     coll_date_prevue DATE NOT NULL,
     coll_date_confirmation TIMESTAMP NULL,
     coll_confirme_par INTEGER NULL REFERENCES fandrio_app.utilisateurs(util_id),
-    -- Suivi du paiement en ligne de la commission (PAPI)
-    coll_papi_transaction_id VARCHAR(100) NULL,
     coll_paye_le TIMESTAMP NULL,
-    coll_mode VARCHAR(20) NOT NULL DEFAULT 'manuel' CHECK (coll_mode IN ('manuel', 'papi')),
+    -- manuel : confirmé directement par FANDRIO ; mobile_money : déclaré par la compagnie (référence) puis vérifié
+    coll_mode VARCHAR(20) NOT NULL DEFAULT 'manuel' CONSTRAINT collectes_coll_mode_check CHECK (coll_mode IN ('manuel', 'mobile_money')),
     -- Tranche de voyages : nombre de voyages, motif (seuil atteint / 30 jours écoulés), relances
     coll_nb_voyages INTEGER NOT NULL DEFAULT 0,
     coll_motif VARCHAR(10) NOT NULL DEFAULT 'seuil',
     coll_derniere_relance DATE NULL,
     coll_avertie_le TIMESTAMP NULL,
-    coll_papi_url TEXT NULL,
     coll_initie_par INTEGER NULL REFERENCES fandrio_app.utilisateurs(util_id),
+    -- Versement déclaré par la compagnie : opérateur, référence mobile money, motif si refusé
+    coll_reference VARCHAR(60) NULL,
+    coll_type_paie_id INTEGER NULL REFERENCES fandrio_app.types_paiement(type_paie_id),
+    coll_declaree_le TIMESTAMP NULL,
+    coll_refus_motif VARCHAR(300) NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT chk_coll_motif CHECK (coll_motif IN ('seuil', 'delai'))
@@ -515,7 +546,21 @@ CREATE TABLE fandrio_app.collectes (
 
 COMMENT ON COLUMN fandrio_app.collectes.coll_nb_voyages IS 'Nombre de voyages compris dans la tranche';
 COMMENT ON COLUMN fandrio_app.collectes.coll_motif IS 'seuil : tranche de N voyages atteinte ; delai : 30 jours écoulés avant le seuil';
-COMMENT ON COLUMN fandrio_app.collectes.coll_initie_par IS 'Admin compagnie qui a lancé le versement';
+COMMENT ON COLUMN fandrio_app.collectes.coll_initie_par IS 'Admin compagnie qui a déclaré le versement';
+COMMENT ON COLUMN fandrio_app.collectes.coll_reference IS 'Référence mobile money saisie par la compagnie';
+
+-- Comptes mobile money de FANDRIO sur lesquels les compagnies versent la commission
+CREATE TABLE fandrio_app.plateforme_comptes (
+    pc_id SERIAL PRIMARY KEY,
+    type_paie_id INTEGER NOT NULL REFERENCES fandrio_app.types_paiement(type_paie_id),
+    pc_numero VARCHAR(20) NOT NULL,
+    pc_titulaire VARCHAR(100) NOT NULL,
+    pc_actif BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE (type_paie_id)
+);
+COMMENT ON TABLE fandrio_app.plateforme_comptes IS 'Comptes mobile money de FANDRIO sur lesquels les compagnies versent la commission';
 
 -- FK reservations.coll_id → collectes (déclarée ici car collectes est créée après reservations)
 ALTER TABLE fandrio_app.reservations
@@ -678,7 +723,9 @@ CREATE TABLE fandrio_app.versements (
     trajet_libelle VARCHAR(200) NOT NULL,
     voyage_date DATE NOT NULL,
     voyage_heure TIME NOT NULL,
-    taux_compagnie DECIMAL(5,2) NOT NULL,
+    taux_compagnie DECIMAL(5,2) NULL,
+    mode_part SMALLINT NOT NULL DEFAULT 1, -- 1 pourcentage par siège (taux_compagnie), 2 montant fixe par voyage
+    montant_fixe_compagnie DECIMAL(12,2) NULL,
     nb_places INTEGER NOT NULL DEFAULT 0,
     nb_sieges INTEGER NOT NULL DEFAULT 0,
     montant_ventes DECIMAL(12,2) NOT NULL DEFAULT 0,
@@ -731,11 +778,16 @@ CREATE INDEX idx_reservations_statut ON fandrio_app.reservations(res_statut);
 CREATE INDEX idx_reservations_remb_statut
     ON fandrio_app.reservations(res_remb_statut)
     WHERE res_remb_statut > 0;
+-- Une référence ne sert qu'une fois (sauf paiement refusé ou réservation abandonnée)
 CREATE UNIQUE INDEX idx_reservations_numero_paiement_unique
     ON fandrio_app.reservations (numero_paiement)
     WHERE numero_paiement IS NOT NULL
       AND numero_paiement != 'N/A'
-      AND numero_paiement != '';
+      AND numero_paiement != ''
+      AND res_statut IN (2, 3, 4, 6);
+-- Paiements à vérifier, restes à payer
+CREATE INDEX idx_reservations_a_verifier ON fandrio_app.reservations (voyage_id) WHERE res_statut = 3;
+CREATE INDEX idx_reservations_reste ON fandrio_app.reservations (voyage_id) WHERE montant_restant > 0;
 -- Réservations d'un client (dashboard, historique, contrôles d'accès)
 CREATE INDEX idx_reservations_utilisateur ON fandrio_app.reservations(util_id);
 -- Ventes au guichet d'un vendeur sur une journée (caisse)
@@ -779,6 +831,8 @@ CREATE INDEX idx_notifications_destinataire_date ON fandrio_app.notifications(no
 
 -- Paiements
 CREATE INDEX idx_paiements_statut ON fandrio_app.paiements(paie_statut);
+CREATE INDEX idx_paiements_caisse ON fandrio_app.paiements (comp_id, paie_encaisse_par, paie_date);
+CREATE INDEX idx_paiements_res ON fandrio_app.paiements (res_id);
 
 -- Voitures & Chauffeurs
 CREATE INDEX idx_voitures_statut ON fandrio_app.voitures(voit_statut);
@@ -881,7 +935,7 @@ CREATE TRIGGER trigger_generate_facture_number
 CREATE OR REPLACE FUNCTION fandrio_app.update_places_voyage()
 RETURNS TRIGGER AS $$
 DECLARE
-    statuts_actifs INTEGER[] := ARRAY[1, 2]; -- 1: en attente (lock sièges), 2: confirmée (payée)
+    statuts_actifs INTEGER[] := ARRAY[1, 2, 3]; -- 1: en attente (lock sièges), 2: confirmée, 3: paiement à vérifier
     old_actif BOOLEAN;
     new_actif BOOLEAN;
 BEGIN

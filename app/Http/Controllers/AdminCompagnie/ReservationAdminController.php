@@ -26,9 +26,8 @@ class ReservationAdminController extends Controller
 {
     /**
      * Statut de réservation considéré comme « validé » pour la compagnie :
-     *  2 = confirmée (l'utilisateur a saisi son code de paiement)
-     * Le workflow est entièrement automatisé côté client : pas de validation manuelle
-     * du paiement par l'admin compagnie.
+     *  2 = confirmée (paiement vérifié par la compagnie, ou vente au guichet).
+     * 3 = paiement à vérifier : visible dans « Paiements à vérifier », pas encore valable.
      */
     private const STATUTS_VALIDES = [2];
     // Argent encaissé par la compagnie : billets confirmés + billets annulés par le
@@ -218,6 +217,7 @@ class ReservationAdminController extends Controller
                         'phone2' => $voyageur->voya_phone2,
                         'siege' => $voyageur->pivot->place_numero,
                         'embarque' => ($voyageur->pivot->res_voya_statut ?? 1) >= 2,
+                        'reste_a_payer' => (float) $reservation->montant_restant,
                         'canal' => (int) $reservation->res_canal === Reservation::CANAL_GUICHET ? 'guichet' : 'en_ligne',
                         'client' => $reservation->utilisateur ? [
                             'nom' => $reservation->utilisateur->util_nom,
@@ -750,6 +750,23 @@ class ReservationAdminController extends Controller
                 return response()->json(['statut' => false, 'message' => 'Cette réservation ne concerne pas votre compagnie.', 'validation' => 'invalide'], 403);
             }
 
+            // Paiement envoyé mais pas encore vérifié : l'agent peut le vérifier sur place
+            if ((int) $reservation->res_statut === Reservation::PAIEMENT_A_VERIFIER) {
+                $montant = Reservation::montantAPayer((float) $reservation->montant_total, (int) $reservation->res_part_payee);
+                return response()->json([
+                    'statut' => false,
+                    'validation' => 'a_verifier',
+                    'message' => 'Paiement à vérifier : comparez la référence ' . $reservation->numero_paiement . ' avec le SMS reçu, puis confirmez le paiement.',
+                    'data' => [
+                        'res_id' => $reservation->res_id,
+                        'res_numero' => $reservation->res_numero,
+                        'reference' => $reservation->numero_paiement,
+                        'operateur' => TypePaiement::where('type_paie_id', $reservation->type_paie_id)->value('type_paie_nom'),
+                        'montant_attendu' => $montant,
+                    ],
+                ], 409);
+            }
+
             // Vérifier le statut : 2 (confirmée) requis pour embarquer
             if (!in_array($reservation->res_statut, self::STATUTS_VALIDES, true)) {
                 $statutLabel = match ($reservation->res_statut) {
@@ -757,6 +774,7 @@ class ReservationAdminController extends Controller
                     4 => 'annulée',
                     5 => 'abandonnée',
                     6 => 'annulé par le client',
+                    7 => 'refusé (paiement non trouvé)',
                     default => 'dans un état inconnu'
                 };
                 return response()->json([
@@ -782,11 +800,15 @@ class ReservationAdminController extends Controller
 
             $tousEmbarques = $voyageurs->every(fn($v) => $v['embarque']);
 
+            $reste = (float) $reservation->montant_restant;
+
             return response()->json([
                 'statut' => true,
                 'validation' => $estAujourdhui ? 'valide' : ($estPasse ? 'passe' : 'futur'),
                 'message' => $estAujourdhui
-                    ? 'Billet valide pour aujourd\'hui !'
+                    ? ($reste > 0
+                        ? 'Billet valide — RESTE À PAYER : ' . number_format($reste, 0, ',', ' ') . ' Ar. Encaissez-le avant l\'embarquement.'
+                        : 'Billet valide pour aujourd\'hui !')
                     : ($estPasse
                         ? 'Ce voyage est déjà passé (' . $voyage->voyage_date->format('d/m/Y') . ')'
                         : 'Billet valide mais le voyage est prévu le ' . $voyage->voyage_date->format('d/m/Y')),
@@ -800,6 +822,9 @@ class ReservationAdminController extends Controller
                         'type_paiement' => $typesPaiement[$reservation->type_paie_id] ?? null,
                         'numero_paiement' => $reservation->numero_paiement,
                         'tous_embarques' => $tousEmbarques,
+                        // Billet payé à moitié : encaisser le reste avant de faire monter
+                        'deja_paye' => (float) $reservation->montant_avance,
+                        'reste_a_payer' => (float) $reservation->montant_restant,
                     ],
                     'voyage' => [
                         'voyage_id' => $voyage->voyage_id,
@@ -848,6 +873,14 @@ class ReservationAdminController extends Controller
                 return response()->json(['statut' => false, 'message' => 'Réservation non confirmée.'], 400);
             }
 
+            if ((float) $reservation->montant_restant > 0) {
+                return response()->json([
+                    'statut' => false,
+                    'code' => 'reste_a_payer',
+                    'message' => 'Reste à payer : ' . number_format((float) $reservation->montant_restant, 0, ',', ' ') . ' Ar. Encaissez-le puis touchez « Marquer comme payé » avant l\'embarquement.',
+                ], 409);
+            }
+
             // Marquer comme embarqués (statut 2) les voyageurs présents, ou tout le billet
             $requete = DB::table('fandrio_app.reservation_voyageurs')->where('res_id', $resId);
             if ($request->filled('voyageurs')) {
@@ -887,11 +920,22 @@ class ReservationAdminController extends Controller
                 'voyage_id' => 'required|integer',
                 'voyageurs' => 'required|array|min:1|max:60',
                 'voyageurs.*.siege' => 'required|string|max:10|distinct',
-                'voyageurs.*.nom' => 'required|string|max:100',
+                'voyageurs.*.nom' => 'nullable|string|max:100',
                 'voyageurs.*.prenom' => 'nullable|string|max:100',
                 'voyageurs.*.telephone' => ['nullable', 'string', new TelephoneMalgache],
                 'embarquer' => 'sometimes|boolean',
+                // Le client paie tout (100) ou la moitié (50) ; le reste le jour du voyage
+                'part_payee' => 'sometimes|integer|in:50,100',
             ]);
+            foreach ($request->voyageurs as $i => $v) {
+                if (trim((string) ($v['nom'] ?? '')) === '' && trim((string) ($v['prenom'] ?? '')) === '') {
+                    return response()->json(['statut' => false, 'message' => 'Place ' . ($v['siege'] ?? $i + 1) . ' : indiquez au moins le nom ou le prénom.'], 422);
+                }
+            }
+            $partPayee = (int) $request->input('part_payee', 100);
+            if ($partPayee === 50 && $request->boolean('embarquer')) {
+                return response()->json(['statut' => false, 'message' => 'Un voyageur qui monte maintenant doit payer la totalité.'], 422);
+            }
 
             $compagnieId = $this->getCompagnieId();
             $admin = Auth::user();
@@ -903,7 +947,7 @@ class ReservationAdminController extends Controller
             // Libérer d'abord les réservations en ligne expirées de ce voyage
             app(ReservationExpireeService::class)->liberer($voyageId);
 
-            $resultat = DB::transaction(function () use ($request, $compagnieId, $admin, $voyageId, $sieges, $siegesTries) {
+            $resultat = DB::transaction(function () use ($request, $compagnieId, $admin, $voyageId, $sieges, $siegesTries, $partPayee) {
                 $voyage = Voyage::with(['trajet.provinceDepart', 'trajet.provinceArrivee', 'voiture.planSiege'])
                     ->where('voyage_id', $voyageId)
                     ->lockForUpdate()
@@ -952,7 +996,9 @@ class ReservationAdminController extends Controller
                 }
 
                 $montantTotal = round((float) $voyage->trajet->traj_tarif * count($sieges), 2);
-                $typeEspeces = TypePaiement::whereIn('type_paie_nom', ['Cash', 'Espèces'])->value('type_paie_id');
+                $paiements = app(\App\Services\Reservation\PaiementReservationService::class);
+                $typeEspeces = $paiements->typeEspeces();
+                $paye = Reservation::montantAPayer($montantTotal, $partPayee);
 
                 $reservation = Reservation::create([
                     'res_numero' => 'GUI-' . strtoupper(substr(uniqid(), -8)),
@@ -961,21 +1007,24 @@ class ReservationAdminController extends Controller
                     'res_statut' => 2, // payée sur place
                     'nb_voyageurs' => count($sieges),
                     'montant_total' => $montantTotal,
-                    'montant_avance' => $montantTotal,
-                    'montant_restant' => 0,
+                    'montant_avance' => $paye,
+                    'montant_restant' => round($montantTotal - $paye, 2),
+                    'res_part_payee' => $partPayee,
                     'type_paie_id' => $typeEspeces,
                     'res_canal' => Reservation::CANAL_GUICHET,
                     'res_commission' => 0, // pas de commission FANDRIO au guichet
                     'res_commission_taux' => 0,
                 ]);
                 $reservation->refresh(); // res_numero est attribué par un trigger SQL
+                $paiements->enregistrerEncaissement($reservation, $paye, 1, $typeEspeces, $reservation->res_numero, $admin->util_id,
+                    $partPayee === 50 ? 'Vente au guichet (moitié payée)' : 'Vente au guichet');
 
                 $embarquer = $request->boolean('embarquer');
                 $voyageurs = [];
                 foreach ($request->voyageurs as $v) {
                     $voyageur = Voyageur::create([
-                        'voya_nom' => trim($v['nom']),
-                        'voya_prenom' => trim($v['prenom'] ?? ''),
+                        'voya_nom' => trim((string) ($v['nom'] ?? '')) ?: null,
+                        'voya_prenom' => trim((string) ($v['prenom'] ?? '')) ?: null,
                         'voya_phone' => $v['telephone'] ?? null,
                         'util_id' => $admin->util_id,
                     ]);
@@ -987,7 +1036,7 @@ class ReservationAdminController extends Controller
                     ]);
                     $voyageurs[] = [
                         'id' => $voyageur->voya_id,
-                        'nom' => trim(($v['prenom'] ?? '') . ' ' . $v['nom']),
+                        'nom' => trim(($v['prenom'] ?? '') . ' ' . ($v['nom'] ?? '')),
                         'siege' => (string) $v['siege'],
                         'embarque' => $embarquer,
                     ];
@@ -1047,6 +1096,8 @@ class ReservationAdminController extends Controller
                     'res_id' => $reservation->res_id,
                     'res_numero' => $reservation->res_numero,
                     'montant_total' => (float) $reservation->montant_total,
+                    'montant_paye' => (float) $reservation->montant_avance,
+                    'reste_a_payer' => (float) $reservation->montant_restant,
                     'trajet' => $resultat['trajet'],
                     'date' => $resultat['voyage']->voyage_date->format('d/m/Y'),
                     'heure' => $resultat['voyage']->voyage_heure_depart,
@@ -1247,13 +1298,13 @@ class ReservationAdminController extends Controller
                 ->limit(50)
                 ->get();
 
-            $aVerser = $collectes->where('coll_statut', Collecte::EN_ATTENTE)->sortBy('coll_id')->values();
+            // À verser, et versements déclarés en cours de vérification par FANDRIO
+            $aVerser = $collectes->whereIn('coll_statut', [Collecte::EN_ATTENTE, Collecte::DECLAREE])->sortBy('coll_id')->values();
 
             return response()->json([
                 'statut' => true,
                 'data' => [
                     'config' => [
-                        'mode_versement'    => $compagnie->comm_mode_versement,
                         'seuil_voyages'     => (int) $compagnie->comm_seuil_voyages,
                         'commission_active' => (bool) ($compagnie->comm_actif ?? true),
                         'taux'              => 5,
@@ -1262,11 +1313,14 @@ class ReservationAdminController extends Controller
                         'delai_max_jours'   => \App\Services\Commission\CommissionService::DELAI_MAX_JOURS,
                     ],
                     'suspendu' => (bool) $compagnie->comp_suspendu_commission,
+                    // Où envoyer la commission (mobile money FANDRIO)
+                    'comptes_fandrio' => $service->comptesFandrio(),
                     'tranche_en_cours' => $service->trancheEnCours($compagnie),
                     'a_verser' => $aVerser->map(fn($c) => $service->formater($c))->all(),
                     'totaux' => [
                         'total_collecte'   => (float) Collecte::where('comp_id', $compagnieId)->where('coll_statut', Collecte::CONFIRMEE)->sum('coll_montant_commission'),
-                        'total_en_attente' => (float) $aVerser->sum('coll_montant_commission'),
+                        'total_en_attente' => (float) $aVerser->where('coll_statut', Collecte::EN_ATTENTE)->sum('coll_montant_commission'),
+                        'total_a_verifier' => (float) $aVerser->where('coll_statut', Collecte::DECLAREE)->sum('coll_montant_commission'),
                         'nb_collectes'     => $collectes->count(),
                     ],
                     'collectes' => $collectes->map(fn($c) => $service->formater($c))->all(),

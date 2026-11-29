@@ -24,15 +24,17 @@ class Collecte extends Model
         'coll_date_prevue',
         'coll_date_confirmation',
         'coll_confirme_par',
-        'coll_papi_transaction_id',
         'coll_paye_le',
         'coll_mode',
         'coll_nb_voyages',
         'coll_motif',
         'coll_derniere_relance',
         'coll_avertie_le',
-        'coll_papi_url',
         'coll_initie_par',
+        'coll_reference',
+        'coll_type_paie_id',
+        'coll_declaree_le',
+        'coll_refus_motif',
     ];
 
     protected $casts = [
@@ -50,15 +52,18 @@ class Collecte extends Model
         'coll_nb_voyages'        => 'integer',
         'coll_derniere_relance'  => 'date',
         'coll_avertie_le'        => 'datetime',
+        'coll_declaree_le'       => 'datetime',
+        'coll_type_paie_id'      => 'integer',
     ];
 
     // Statuts
-    const EN_ATTENTE = 1;
-    const CONFIRMEE  = 2;
+    const EN_ATTENTE = 1; // à verser
+    const CONFIRMEE  = 2; // versée (confirmée par FANDRIO)
+    const DECLAREE   = 3; // versement déclaré par la compagnie, à vérifier
 
     // Modes de règlement
-    const MODE_MANUEL = 'manuel';
-    const MODE_PAPI   = 'papi';
+    const MODE_MANUEL       = 'manuel';       // confirmé directement par FANDRIO
+    const MODE_MOBILE_MONEY = 'mobile_money'; // déclaré par la compagnie (référence) puis vérifié
 
     // Motif de la tranche
     const MOTIF_SEUIL = 'seuil'; // N voyages atteints

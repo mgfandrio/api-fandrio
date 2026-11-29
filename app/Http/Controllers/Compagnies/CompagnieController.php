@@ -101,12 +101,7 @@ class CompagnieController extends Controller
                 'provinces_desservies.*' => 'integer|exists:provinces,pro_id',
                 'modes_paiement' => 'sometimes|array',
                 'comp_localisation' => 'required|integer|exists:provinces,pro_id',
-                'comm_mode_versement' => 'sometimes|string|in:manuel,automatique',
                 'comm_seuil_voyages' => 'sometimes|integer|min:1|max:100',
-                // PAPI (super-admin uniquement)
-                'papi_api_key' => 'sometimes|nullable|string|max:500',
-                'papi_webhook_secret' => 'sometimes|nullable|string|max:500',
-                'papi_actif' => 'sometimes|boolean',
 
                 // Données admin compagnie
                 'admin_nom' => 'required|string|max:100',
@@ -115,12 +110,9 @@ class CompagnieController extends Controller
                 'admin_telephone' => ['required', 'string', new TelephoneMalgache],
                 'admin_mot_de_passe' => 'required|string|min:6',
 
-                // Compagnies partenaires (au moins une, sauf s'il n'existe encore aucune autre compagnie)
-                'partenaires' => (Compagnie::where('comp_statut', 1)->exists() ? 'required' : 'sometimes') . '|array' . (Compagnie::where('comp_statut', 1)->exists() ? '|min:1' : ''),
+                // Compagnies partenaires : facultatives (recommandées), ajoutables plus tard par la compagnie
+                'partenaires' => 'sometimes|array',
                 'partenaires.*' => 'integer|distinct|exists:compagnies,comp_id',
-            ], [
-                'partenaires.required' => 'Choisissez au moins une compagnie partenaire.',
-                'partenaires.min' => 'Choisissez au moins une compagnie partenaire.',
             ]);
 
             $compagnieDTO = CompagnieDTO::fromRequest($request->all());
@@ -244,12 +236,7 @@ class CompagnieController extends Controller
                 'provinces_desservies' => 'sometimes|array',
                 'provinces_desservies.*' => 'integer|exists:provinces,pro_id',
                 'modes_paiement' => 'sometimes|array',
-                'comm_mode_versement' => 'sometimes|string|in:manuel,automatique',
-                'comm_seuil_voyages' => 'sometimes|integer|min:1|max:100',
-                // PAPI (super-admin uniquement) — champ vide = on garde la valeur existante
-                'papi_api_key' => 'sometimes|nullable|string|max:500',
-                'papi_webhook_secret' => 'sometimes|nullable|string|max:500',
-                'papi_actif' => 'sometimes|boolean'
+                'comm_seuil_voyages' => 'sometimes|integer|min:1|max:100'
             ]);
 
             $compagnieDTO = CompagnieDTO::fromRequest($request->all());

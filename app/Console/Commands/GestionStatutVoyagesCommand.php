@@ -163,23 +163,27 @@ class GestionStatutVoyagesCommand extends Command
             // Notifier chaque client de l'annulation + passer leur réservation à statut 4
             // + Marquer le remboursement en attente (uniquement si paiement reçu)
             $reservations = Reservation::where('voyage_id', $voyage->voyage_id)
-                ->whereIn('res_statut', [1, 2])
+                ->whereIn('res_statut', [1, 2, 3])
                 ->get();
 
+            $aRembourser = 0.0;
+            $nbARembourser = 0;
             foreach ($reservations as $reservation) {
-                $aPaye = (float) $reservation->montant_avance > 0;
-                $reservation->update([
-                    'res_statut' => 4,
-                    'res_remb_statut' => $aPaye ? 1 : 0, // 1 = en attente si paiement reçu
-                    'res_remb_montant' => $aPaye ? $reservation->montant_avance : null,
-                    'res_remb_motif' => $aPaye ? Reservation::REMB_VOYAGE_ANNULE : null,
-                ]);
+                $valeurs = $reservation->valeursAnnulationCompagnie();
+                if ($valeurs['res_remb_statut'] > 0) {
+                    $aRembourser += (float) $valeurs['res_remb_montant'];
+                    $nbARembourser++;
+                }
+                $reservation->update($valeurs);
                 NotificationService::notifierClientVoyageAnnule(
                     $reservation->util_id,
                     $reservation->res_id,
                     $voyageInfo
                 );
                 $clientsNotifies++;
+            }
+            if ($compId && $nbARembourser > 0) {
+                NotificationService::notifierRemboursementsAFaire((int) $compId, $nbARembourser, $aRembourser, $voyageInfo);
             }
         }
 

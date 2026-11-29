@@ -172,7 +172,7 @@ class PlanSiegeService
                 $plusGrand = (int) DB::table('fandrio_app.reservation_voyageurs as rv')
                     ->join('fandrio_app.reservations as r', 'r.res_id', '=', 'rv.res_id')
                     ->whereIn('r.voyage_id', $voyageIds)
-                    ->whereIn('r.res_statut', [1, 2])
+                    ->whereIn('r.res_statut', [1, 2, 3])
                     ->max('rv.place_numero');
                 if ($plusGrand > $places) {
                     throw new \InvalidArgumentException(

@@ -54,6 +54,8 @@ class EnvoyerPushNotification implements ShouldQueue
         }
 
         try {
+            $type = (int) ($this->data['type'] ?? 0);
+            $urgent = \App\Services\Notification\NotificationService::estUrgent($type);
             $response = Http::timeout(10)
                 ->connectTimeout(5)
                 ->post(self::EXPO_PUSH_URL, [
@@ -61,9 +63,13 @@ class EnvoyerPushNotification implements ShouldQueue
                     'title' => $this->titre,
                     'body' => $this->message,
                     'sound' => 'default',
+                    'priority' => 'high',
+                    // Canal Android créé par l'application : « alertes » (rouge, prioritaire) ou « default »
+                    'channelId' => $urgent ? 'alertes' : 'default',
                     'data' => [
-                        'type' => $this->data['type'] ?? null,
+                        'type' => $type ?: null,
                         'res_id' => $this->data['res_id'] ?? null,
+                        'urgent' => $urgent,
                     ],
                 ]);
         } catch (ConnectionException $e) {

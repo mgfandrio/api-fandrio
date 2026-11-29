@@ -278,6 +278,9 @@ class DisponibiliteService
         if (!$voyage->estFutur()) {
             throw new \Exception('Ce voyage a déjà eu lieu');
         }
+        if (!$voyage->estOuvertEnLigne()) {
+            throw new \Exception('Les réservations en ligne ferment 2 h avant le départ. Adressez-vous au guichet de la compagnie.');
+        }
 
         // 3. Compagnie doit être active
         if ($voyage->trajet->compagnie->comp_statut != 1) {

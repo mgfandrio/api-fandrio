@@ -508,7 +508,7 @@ class VoyageService
                 $plusGrandSiege = (int) DB::table('fandrio_app.reservation_voyageurs as rv')
                     ->join('fandrio_app.reservations as r', 'r.res_id', '=', 'rv.res_id')
                     ->where('r.voyage_id', $voyage->voyage_id)
-                    ->whereIn('r.res_statut', [1, 2])
+                    ->whereIn('r.res_statut', [1, 2, 3])
                     ->max('rv.place_numero');
                 $placesPlan = $voiture->planSiege?->getNombreTotalSieges() ?? $voiture->voit_places;
                 if ($plusGrandSiege > $placesPlan) {
@@ -544,7 +544,8 @@ class VoyageService
      * Annule un voyage manuellement (par l'admin compagnie).
      *
      * Comportement (aligné sur le cron) :
-     *  - Toutes les réservations actives (statut 1 ou 2) sont passées à statut 4 (annulée).
+     *  - Toutes les réservations actives (statuts 1, 2, 3) sont passées à statut 4 (annulée).
+     *    Ce que le client a payé est à rembourser obligatoirement par la compagnie.
      *    → le trigger SQL décrémente automatiquement places_reservees.
      *  - Les sièges réservés sont remis à disponible (siege_statut = 2).
      *  - Le voyage est marqué statut=4 et is_active=false.
@@ -577,18 +578,19 @@ class VoyageService
 
             // 1. Récupérer les réservations actives avant changement (pour notifier les clients)
             $reservationsActives = Reservation::where('voyage_id', $voyageId)
-                ->whereIn('res_statut', [1, 2])
+                ->whereIn('res_statut', [1, 2, 3])
                 ->get();
 
             // 2. Annuler les réservations + ouvrir un remboursement pour celles déjà payées
+            $aRembourser = 0.0;
+            $nbARembourser = 0;
             foreach ($reservationsActives as $resa) {
-                $aPaye = (float) $resa->montant_avance > 0;
-                $resa->update([
-                    'res_statut' => 4,
-                    'res_remb_statut' => $aPaye ? 1 : 0,
-                    'res_remb_montant' => $aPaye ? $resa->montant_avance : null,
-                    'res_remb_motif' => $aPaye ? Reservation::REMB_VOYAGE_ANNULE : null,
-                ]);
+                $valeurs = $resa->valeursAnnulationCompagnie();
+                if ($valeurs['res_remb_statut'] > 0) {
+                    $aRembourser += (float) $valeurs['res_remb_montant'];
+                    $nbARembourser++;
+                }
+                $resa->update($valeurs);
             }
 
             // 3. Libérer les sièges réservés (siege_statut = 2 disponible)
@@ -630,6 +632,9 @@ class VoyageService
                         $voyageInfo,
                         $reservationsActives->count()
                     );
+                }
+                if ($nbARembourser > 0) {
+                    NotificationService::notifierRemboursementsAFaire((int) $compagnieId, $nbARembourser, $aRembourser, $voyageInfo);
                 }
             } catch (\Exception $notifError) {
                 Log::warning('Notifications annulation voyage failed: ' . $notifError->getMessage());

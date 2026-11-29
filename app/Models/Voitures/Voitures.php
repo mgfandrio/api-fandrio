@@ -28,11 +28,15 @@ class Voitures extends Model
         'voit_categorie',
         'voit_proprietaire',
         'voit_taux_compagnie',
+        'voit_mode_part',
+        'voit_montant_compagnie',
     ];
 
     protected $casts = [
         'voit_proprietaire' => 'integer',
         'voit_taux_compagnie' => 'float',
+        'voit_mode_part' => 'integer',
+        'voit_montant_compagnie' => 'float',
         'created_at' => 'datetime',
         'updated_at' => 'datetime'
     ];

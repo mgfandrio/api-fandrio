@@ -146,6 +146,24 @@ class Voyage extends Model
     }
 
     /**
+     * Ouvert à la réservation dans l'application : départ dans plus de 2 h.
+     * (La vente au guichet reste possible jusqu'au départ.)
+     */
+    public function estOuvertEnLigne(): bool
+    {
+        $depart = $this->getTimestampDepart();
+        return $depart !== null && ($depart - time()) > \App\Models\Reservation\Reservation::HEURES_FERMETURE_EN_LIGNE * 3600;
+    }
+
+    /** Filtre SQL : voyages dont le départ est dans plus de 2 h (réservables en ligne). */
+    public function scopeOuvertsEnLigne($query, string $table = 'voyages')
+    {
+        return $query->whereRaw("({$table}.voyage_date + {$table}.voyage_heure_depart) > ?", [
+            now()->addHours(\App\Models\Reservation\Reservation::HEURES_FERMETURE_EN_LIGNE)->format('Y-m-d H:i:s'),
+        ]);
+    }
+
+    /**
      * Peut être annulé (au moins 24h avant le départ)
      */
     public function peutEtreAnnule(): bool

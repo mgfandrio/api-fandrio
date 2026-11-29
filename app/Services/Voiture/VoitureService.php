@@ -13,7 +13,7 @@ class VoitureService
     public function __construct(private PlanSiegeService $planSiegeService) {}
 
     /** Champs qu'une modification peut changer (jamais la compagnie). */
-    private const CHAMPS_MODIFIABLES = ['voit_matricule', 'voit_marque', 'voit_modele', 'voit_places', 'voit_statut', 'chauff_id', 'voit_categorie', 'voit_proprietaire', 'voit_taux_compagnie'];
+    private const CHAMPS_MODIFIABLES = ['voit_matricule', 'voit_marque', 'voit_modele', 'voit_places', 'voit_statut', 'chauff_id', 'voit_categorie', 'voit_proprietaire', 'voit_taux_compagnie', 'voit_mode_part', 'voit_montant_compagnie'];
 
     private function compagnieId(): int
     {
@@ -41,6 +41,7 @@ class VoitureService
 
         $donneesVoiture = $voitureDto->convertionDonneesEnTableau();
         $donneesVoiture['comp_id'] = $compId;
+        $donneesVoiture = $this->normaliserPart($donneesVoiture, null);
 
         $voiture = Voitures::create($donneesVoiture);
 
@@ -77,13 +78,7 @@ class VoitureService
             $this->assertChauffeurDeLaCompagnie((int) $donneesUpdate['chauff_id'], (int) $voiture->comp_id);
         }
 
-        // Voiture de la compagnie : pas de pourcentage ; voiture de particulier : pourcentage obligatoire
-        $proprietaire = (int) ($donneesUpdate['voit_proprietaire'] ?? $voiture->voit_proprietaire ?? 1);
-        if ($proprietaire === 1) {
-            $donneesUpdate['voit_taux_compagnie'] = null;
-        } elseif (($donneesUpdate['voit_taux_compagnie'] ?? $voiture->voit_taux_compagnie) === null) {
-            throw new \Exception('Indiquez le pourcentage pris par la compagnie sur cette voiture de particulier.');
-        }
+        $donneesUpdate = $this->normaliserPart($donneesUpdate, $voiture);
 
         $voiture->update($donneesUpdate);
 
@@ -102,6 +97,36 @@ class VoitureService
         }
 
         return $voiture;
+    }
+
+    /**
+     * Part de la compagnie sur une voiture de particulier :
+     *  - mode 1 : pourcentage par siège vendu (voit_taux_compagnie obligatoire) ;
+     *  - mode 2 : montant fixe par voyage (voit_montant_compagnie obligatoire), le reste au chauffeur.
+     * Voiture de la compagnie : ni pourcentage ni montant.
+     */
+    private function normaliserPart(array $d, ?Voitures $voiture): array
+    {
+        $proprietaire = (int) ($d['voit_proprietaire'] ?? $voiture?->voit_proprietaire ?? 1);
+        if ($proprietaire === 1) {
+            return ['voit_taux_compagnie' => null, 'voit_montant_compagnie' => null, 'voit_mode_part' => 1] + $d;
+        }
+        $mode = (int) ($d['voit_mode_part'] ?? $voiture?->voit_mode_part ?? 1);
+        $d['voit_mode_part'] = $mode;
+        if ($mode === 2) {
+            $montant = array_key_exists('voit_montant_compagnie', $d) ? $d['voit_montant_compagnie'] : $voiture?->voit_montant_compagnie;
+            if ($montant === null || $montant === '') {
+                throw new \Exception('Indiquez le montant fixe pris par la compagnie sur chaque voyage de cette voiture.');
+            }
+            $d['voit_taux_compagnie'] = null;
+        } else {
+            $taux = array_key_exists('voit_taux_compagnie', $d) ? $d['voit_taux_compagnie'] : $voiture?->voit_taux_compagnie;
+            if ($taux === null || $taux === '') {
+                throw new \Exception('Indiquez le pourcentage pris par la compagnie sur cette voiture de particulier.');
+            }
+            $d['voit_montant_compagnie'] = null;
+        }
+        return $d;
     }
 
     /**

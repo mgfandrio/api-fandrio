@@ -135,7 +135,8 @@ class PartenaireService
     }
 
     /**
-     * Retire un partenariat. La compagnie qui retire doit garder au moins un partenaire.
+     * Retire un partenariat (une compagnie peut rester sans partenaire : elle suit alors
+     * elle-même ses voitures et confirme leur arrivée).
      * Les voyages pas encore partis qui désignaient l'autre compagnie comme réception
      * repassent en suivi interne.
      */
@@ -143,9 +144,6 @@ class PartenaireService
     {
         if (!$this->sontPartenaires($compId, $autreId)) {
             throw new \Exception("Cette compagnie n'est pas votre partenaire.");
-        }
-        if (count($this->idsPartenaires($compId)) <= 1) {
-            throw new \Exception('Votre compagnie doit garder au moins une compagnie partenaire. Ajoutez-en une autre avant de retirer celle-ci.');
         }
 
         DB::transaction(function () use ($compId, $autreId) {

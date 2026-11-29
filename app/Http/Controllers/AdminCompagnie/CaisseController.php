@@ -15,8 +15,9 @@ use Illuminate\Support\Facades\DB;
  * Caisse du guichet : espèces encaissées par chaque vendeur sur une journée,
  * et clôture du soir (montant compté, écart, remarque).
  *
- * Attendu = ventes au guichet du vendeur ce jour-là (toutes, même si le voyage
- * a été annulé depuis : l'argent a bien été reçu ce jour-là).
+ * Attendu = argent reçu par le vendeur ce jour-là (table `paiements`) : ventes au
+ * guichet (en entier ou à moitié) et restes payés au guichet le jour du voyage
+ * (même si le voyage a été annulé depuis : l'argent a bien été reçu ce jour-là).
  * N'importe quel admin de la compagnie peut clôturer n'importe quelle caisse ;
  * l'auteur est enregistré. Une vente après la clôture rend la caisse
  * « à reclôturer » : la nouvelle clôture remplace l'ancienne.
@@ -39,12 +40,13 @@ class CaisseController extends Controller
             $jour = $date->toDateString();
 
             // Ventes du jour par vendeur
-            $ventes = $this->ventesGuichet($compId)
-                ->whereDate('r.created_at', $jour)
-                ->groupBy('r.util_id')
-                ->selectRaw('r.util_id, COUNT(*) AS nb_ventes, SUM(r.nb_voyageurs) AS nb_billets, SUM(r.montant_total) AS attendu, MAX(r.created_at) AS derniere_vente, '
-                    // Part des chauffeurs (voitures de particuliers) : pas de commission FANDRIO au guichet
-                    . 'COALESCE(SUM(r.montant_total * (1 - COALESCE(ve.taux_compagnie, CASE WHEN vo.voit_proprietaire = 2 THEN vo.voit_taux_compagnie END) / 100)), 0) AS part_chauffeurs')
+            $ventes = $this->encaissements($compId)
+                ->whereDate('p.paie_date', $jour)
+                ->groupBy('p.paie_encaisse_par')
+                ->selectRaw('p.paie_encaisse_par AS util_id, COUNT(*) AS nb_ventes, SUM(CASE WHEN p.paie_type = 1 THEN r.nb_voyageurs ELSE 0 END) AS nb_billets, '
+                    . 'SUM(p.paie_montant) AS attendu, MAX(p.paie_date) AS derniere_vente, '
+                    // Part des chauffeurs (voitures de particuliers au pourcentage) : pas de commission FANDRIO au guichet
+                    . 'COALESCE(SUM(p.paie_montant * (1 - (CASE WHEN ve.vers_id IS NOT NULL THEN (CASE WHEN ve.mode_part = 1 THEN ve.taux_compagnie END) WHEN vo.voit_proprietaire = 2 AND vo.voit_mode_part = 1 THEN vo.voit_taux_compagnie END) / 100)), 0) AS part_chauffeurs')
                 ->get()->keyBy('util_id');
 
             $clotures = DB::table('fandrio_app.caisse_clotures as c')
@@ -107,20 +109,22 @@ class CaisseController extends Controller
     {
         try {
             $request->validate(['date' => 'required|date_format:Y-m-d', 'vendeur_id' => 'required|integer']);
-            $lignes = $this->ventesGuichet($this->compagnieId())
-                ->where('r.util_id', (int) $request->vendeur_id)
-                ->whereDate('r.created_at', $request->date)
+            $lignes = $this->encaissements($this->compagnieId())
+                ->where('p.paie_encaisse_par', (int) $request->vendeur_id)
+                ->whereDate('p.paie_date', $request->date)
                 ->join('fandrio_app.provinces as pd', 'pd.pro_id', '=', 't.pro_depart')
                 ->join('fandrio_app.provinces as pa', 'pa.pro_id', '=', 't.pro_arrivee')
-                ->orderBy('r.created_at')
-                ->get(['r.res_numero', 'r.created_at', 'r.nb_voyageurs', 'r.montant_total', 'r.res_statut', 'pd.pro_nom as depart', 'pa.pro_nom as arrivee', 'v.voyage_date', 'v.voyage_heure_depart'])
+                ->orderBy('p.paie_date')
+                ->get(['r.res_numero', 'p.paie_date', 'p.paie_type', 'p.paie_montant', 'r.nb_voyageurs', 'r.montant_total', 'r.res_statut', 'pd.pro_nom as depart', 'pa.pro_nom as arrivee', 'v.voyage_date', 'v.voyage_heure_depart'])
                 ->map(fn($l) => [
-                    'heure' => Carbon::parse($l->created_at)->format('H:i'),
+                    'heure' => Carbon::parse($l->paie_date)->format('H:i'),
                     'billet' => $l->res_numero,
                     'trajet' => "{$l->depart} → {$l->arrivee}",
                     'depart' => Carbon::parse($l->voyage_date)->format('d/m') . ' ' . substr((string) $l->voyage_heure_depart, 0, 5),
-                    'places' => (int) $l->nb_voyageurs,
-                    'montant' => (float) $l->montant_total,
+                    'places' => (int) $l->paie_type === 1 ? (int) $l->nb_voyageurs : 0,
+                    'montant' => (float) $l->paie_montant,
+                    // vente : billet vendu (en entier ou à moitié) ; reste : reste payé au guichet
+                    'nature' => (int) $l->paie_type === 2 ? 'reste' : ((float) $l->paie_montant < (float) $l->montant_total ? 'moitie' : 'vente'),
                     'annule' => (int) $l->res_statut === 4,
                 ]);
 
@@ -166,10 +170,10 @@ class CaisseController extends Controller
 
             $resultat = DB::transaction(function () use ($request, $compId, $date, $vendeur, $billetage) {
                 // Attendu recalculé côté serveur, au moment de la clôture
-                $v = $this->ventesGuichet($compId)
-                    ->where('r.util_id', $vendeur->util_id)
-                    ->whereDate('r.created_at', $date->toDateString())
-                    ->selectRaw('COUNT(*) AS nb_ventes, COALESCE(SUM(r.nb_voyageurs), 0) AS nb_billets, COALESCE(SUM(r.montant_total), 0) AS attendu')
+                $v = $this->encaissements($compId)
+                    ->where('p.paie_encaisse_par', $vendeur->util_id)
+                    ->whereDate('p.paie_date', $date->toDateString())
+                    ->selectRaw('COUNT(*) AS nb_ventes, COALESCE(SUM(CASE WHEN p.paie_type = 1 THEN r.nb_voyageurs ELSE 0 END), 0) AS nb_billets, COALESCE(SUM(p.paie_montant), 0) AS attendu')
                     ->first();
                 if ((int) $v->nb_ventes === 0) {
                     throw new \InvalidArgumentException('Aucune vente au guichet pour ce vendeur ce jour-là : rien à clôturer.');
@@ -229,16 +233,18 @@ class CaisseController extends Controller
         return (int) Auth::user()->comp_id;
     }
 
-    /** Ventes au guichet de la compagnie (payées en espèces à la vente). */
-    private function ventesGuichet(int $compId): Builder
+    /** Argent reçu au guichet par les vendeurs de la compagnie (ventes et restes payés). */
+    private function encaissements(int $compId): Builder
     {
-        return DB::table('fandrio_app.reservations as r')
+        return DB::table('fandrio_app.paiements as p')
+            ->join('fandrio_app.reservations as r', 'r.res_id', '=', 'p.res_id')
             ->join('fandrio_app.voyages as v', 'v.voyage_id', '=', 'r.voyage_id')
             ->join('fandrio_app.trajets as t', 't.traj_id', '=', 'v.traj_id')
             ->leftJoin('fandrio_app.voitures as vo', 'vo.voit_id', '=', 'v.voit_id')
             ->leftJoin('fandrio_app.versements as ve', 've.voyage_id', '=', 'v.voyage_id')
             ->where('t.comp_id', $compId)
-            ->where('r.res_canal', Reservation::CANAL_GUICHET);
+            ->whereNotNull('p.paie_encaisse_par')
+            ->where('p.paie_statut', 2);
     }
 
     private function formaterCloture(object $c): array
@@ -262,10 +268,10 @@ class CaisseController extends Controller
         $debut = $date->copy()->subDays(self::JOURS_HISTORIQUE)->toDateString();
         $fin = $date->copy()->subDay()->toDateString();
 
-        $ventes = $this->ventesGuichet($compId)
-            ->whereRaw('DATE(r.created_at) BETWEEN ? AND ?', [$debut, $fin])
-            ->groupByRaw('DATE(r.created_at), r.util_id')
-            ->selectRaw('DATE(r.created_at) AS jour, r.util_id, SUM(r.montant_total) AS attendu, COUNT(*) AS nb')
+        $ventes = $this->encaissements($compId)
+            ->whereRaw('DATE(p.paie_date) BETWEEN ? AND ?', [$debut, $fin])
+            ->groupByRaw('DATE(p.paie_date), p.paie_encaisse_par')
+            ->selectRaw('DATE(p.paie_date) AS jour, p.paie_encaisse_par AS util_id, SUM(p.paie_montant) AS attendu, COUNT(*) AS nb')
             ->get();
         $clotures = DB::table('fandrio_app.caisse_clotures')
             ->where('comp_id', $compId)->whereBetween('clot_date', [$debut, $fin])

@@ -125,7 +125,7 @@ class ChiffreAffairesController extends Controller
 
             // ── Remboursements (information : billets déjà exclus des ventes) ──
             $rembourse = $this->remboursements($request)
-                ->where('r.res_remb_statut', 2)
+                ->whereIn('r.res_remb_statut', [2, 4])
                 ->whereBetween('r.res_remb_date', [$du, $au])
                 ->selectRaw('COALESCE(SUM(COALESCE(r.res_remb_montant, r.montant_total)), 0) AS montant, COUNT(*) AS nb, COALESCE(SUM(r.nb_voyageurs), 0) AS billets')
                 ->first();
@@ -228,7 +228,7 @@ class ChiffreAffairesController extends Controller
             });
 
             $remboursements = $this->remboursements($request)
-                ->where('r.res_remb_statut', 2)
+                ->whereIn('r.res_remb_statut', [2, 4])
                 ->whereBetween('r.res_remb_date', [$du, $au])
                 ->join('fandrio_app.provinces as pd', 'pd.pro_id', '=', 't.pro_depart')
                 ->join('fandrio_app.provinces as pa', 'pa.pro_id', '=', 't.pro_arrivee')
@@ -277,12 +277,15 @@ class ChiffreAffairesController extends Controller
      * Part du chauffeur d'une réservation (voiture de particulier) : ventes moins
      * la commission FANDRIO des ventes en ligne, moins le pourcentage de la compagnie.
      * Pourcentage figé dans le versement au départ, sinon celui de la voiture.
+     * Montant fixe par voyage : la part du chauffeur du voyage est répartie au prorata des billets.
      */
     private function exprPartChauffeur(): string
     {
-        $taux = 'COALESCE(ve.taux_compagnie, CASE WHEN vo.voit_proprietaire = 2 THEN vo.voit_taux_compagnie END)';
+        $taux = 'CASE WHEN ve.vers_id IS NOT NULL THEN (CASE WHEN ve.mode_part = 1 THEN ve.taux_compagnie END) '
+            . 'WHEN vo.voit_proprietaire = 2 AND vo.voit_mode_part = 1 THEN vo.voit_taux_compagnie END';
         $commission = 'CASE WHEN r.res_canal <> ' . Reservation::CANAL_GUICHET . ' THEN r.montant_total * ' . self::TAUX_COMMISSION . ' ELSE 0 END';
-        return "CASE WHEN {$taux} IS NULL THEN 0 ELSE (r.montant_total - {$commission}) * (1 - {$taux} / 100) END";
+        return "CASE WHEN ve.vers_id IS NOT NULL AND ve.mode_part = 2 THEN COALESCE(ve.part_chauffeur * r.montant_total / NULLIF(ve.montant_ventes, 0), 0) "
+            . "WHEN ({$taux}) IS NULL THEN 0 ELSE (r.montant_total - {$commission}) * (1 - ({$taux}) / 100) END";
     }
 
     /** « Cash » (nom technique en base) est affiché « Espèces ». */

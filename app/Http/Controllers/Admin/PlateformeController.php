@@ -13,7 +13,7 @@ use Illuminate\Support\Facades\DB;
 /**
  * Admin système : chiffre d'affaires de la plateforme et contrôle des paiements.
  *
- * L'argent des billets va directement sur le compte PAPI de chaque compagnie ;
+ * L'argent des billets va directement sur le compte mobile money de chaque compagnie ;
  * FANDRIO gagne une commission de 5 % sur les ventes EN LIGNE, encaissée par
  * les collectes. Les ventes au guichet sont données pour information.
  */
@@ -198,7 +198,7 @@ class PlateformeController extends Controller
                         'ventes' => (float) $c->coll_montant_brut,
                         'commission' => (float) $c->coll_montant_commission,
                         'payee_le' => Carbon::parse($c->coll_date_confirmation)->format('Y-m-d H:i'),
-                        'mode' => $c->coll_mode === 'papi' ? 'En ligne (PAPI)' : 'Manuel',
+                        'mode' => $c->coll_mode === 'mobile_money' ? 'Mobile money (référence vérifiée)' : 'Manuel',
                     ]),
                 ],
             ]);
@@ -211,8 +211,11 @@ class PlateformeController extends Controller
 
     /**
      * GET /api/admin/controle-paiements
-     * Cas à vérifier : paiements arrivés trop tard à rembourser, clients de voyages
-     * annulés à rembourser, billets en ligne confirmés sans référence de paiement.
+     * Cas à surveiller :
+     *  - paiement_a_verifier : le client a payé, la compagnie n'a pas encore vérifié (retard après 10 min) ;
+     *  - voyage_annule       : voyage annulé par la compagnie, client à rembourser (retard après 48 h) ;
+     *  - non_recu            : le client dit ne pas avoir reçu son remboursement ;
+     *  - attente_client      : remboursé par la compagnie, le client n'a pas encore confirmé.
      */
     public function controlePaiements(): JsonResponse
     {
@@ -225,12 +228,12 @@ class PlateformeController extends Controller
                 ->join('fandrio_app.provinces as pd', 'pd.pro_id', '=', 't.pro_depart')
                 ->join('fandrio_app.provinces as pa', 'pa.pro_id', '=', 't.pro_arrivee')
                 ->leftJoin('fandrio_app.utilisateurs as u', 'u.util_id', '=', 'r.util_id');
-            $colonnes = ['r.res_id', 'r.res_numero', 'r.montant_total', 'r.montant_avance', 'r.res_remb_montant', 'r.res_remb_motif', 'r.numero_paiement', 'r.type_paie_id', 'r.created_at', 'r.updated_at',
+            $colonnes = ['r.res_id', 'r.res_numero', 'r.montant_total', 'r.montant_avance', 'r.res_part_payee', 'r.res_remb_montant', 'r.res_remb_reference',
+                'r.res_remb_contestations', 'r.res_remb_date', 'r.numero_paiement', 'r.type_paie_id', 'r.res_paiement_soumis_le', 'r.created_at', 'r.updated_at',
                 'v.voyage_statut', 'v.voyage_date', 'v.voyage_heure_depart', 'c.comp_id', 'c.comp_nom', 'pd.pro_nom as depart', 'pa.pro_nom as arrivee', 'u.util_prenom', 'u.util_nom', 'u.util_phone'];
 
-            $formater = function ($l, string $cas) use ($typesPaiement) {
-                // Depuis quand : dernière mise à jour de la réservation (passage en « à rembourser »)
-                $depuis = Carbon::parse($cas === 'sans_reference' ? $l->created_at : $l->updated_at);
+            $formater = function ($l, string $cas, string $depuis, float $montant) use ($typesPaiement) {
+                $d = Carbon::parse($depuis);
                 return [
                     'cas' => $cas,
                     'res_id' => (int) $l->res_id,
@@ -241,36 +244,37 @@ class PlateformeController extends Controller
                     'depart' => Carbon::parse($l->voyage_date)->format('d/m/Y') . ' ' . substr((string) $l->voyage_heure_depart, 0, 5),
                     'client' => trim("{$l->util_prenom} {$l->util_nom}"),
                     'telephone' => $l->util_phone,
-                    'montant' => (float) ($cas === 'sans_reference' ? $l->montant_total : ($l->res_remb_montant ?? $l->montant_avance)),
+                    'montant' => $montant,
                     'operateur' => $l->type_paie_id ? ($typesPaiement[$l->type_paie_id] ?? null) : null,
-                    'reference' => $l->numero_paiement,
-                    'depuis' => $depuis->format('Y-m-d H:i'),
-                    'heures' => (int) $depuis->diffInHours(now()),
+                    'reference' => $cas === 'paiement_a_verifier' ? $l->numero_paiement : ($l->res_remb_reference ?: $l->numero_paiement),
+                    'contestations' => (int) $l->res_remb_contestations,
+                    'depuis' => $d->format('Y-m-d H:i'),
+                    'minutes' => (int) $d->diffInMinutes(now()),
+                    'heures' => (int) $d->diffInHours(now()),
                 ];
             };
 
-            // Remboursements en attente, classés par motif (enregistré, sinon déduit)
+            $aVerifier = $base()->where('r.res_statut', 3)->orderBy('r.res_paiement_soumis_le')->get($colonnes)
+                ->map(fn($l) => $formater($l, 'paiement_a_verifier', $l->res_paiement_soumis_le ?? $l->updated_at,
+                    Reservation::montantAPayer((float) $l->montant_total, (int) $l->res_part_payee)));
+
             $aRembourser = $base()->where('r.res_remb_statut', 1)->orderBy('r.updated_at')->get($colonnes)
-                ->map(function ($l) use ($formater) {
-                    $motif = (int) $l->res_remb_motif ?: ((int) $l->voyage_statut === 4 ? Reservation::REMB_VOYAGE_ANNULE : Reservation::REMB_PAIEMENT_TARDIF);
-                    return $formater($l, $motif === Reservation::REMB_PAIEMENT_TARDIF ? 'paiement_tardif' : 'voyage_annule');
-                });
+                ->map(fn($l) => $formater($l, (int) $l->res_remb_contestations > 0 ? 'non_recu' : 'voyage_annule', $l->updated_at,
+                    (float) ($l->res_remb_montant ?? $l->montant_avance)));
 
-            // Billets en ligne confirmés sans référence de transaction PAPI
-            $sansReference = $base()
-                ->whereIn('r.res_statut', self::STATUTS_ENCAISSES)
-                ->where('r.res_canal', '<>', Reservation::CANAL_GUICHET)
-                ->where(fn($q) => $q->whereNull('r.numero_paiement')->orWhere('r.numero_paiement', ''))
-                ->orderBy('r.created_at')
-                ->get($colonnes)
-                ->map(fn($l) => $formater($l, 'sans_reference'));
+            $attenteClient = $base()->where('r.res_remb_statut', 2)->orderBy('r.res_remb_date')->get($colonnes)
+                ->map(fn($l) => $formater($l, 'attente_client', $l->res_remb_date ?? $l->updated_at, (float) ($l->res_remb_montant ?? $l->montant_avance)));
 
-            $cas = $aRembourser->concat($sansReference)->values();
+            $cas = $aVerifier->concat($aRembourser)->concat($attenteClient)->values();
+            $enRetard = fn($l) => $l['cas'] === 'paiement_a_verifier'
+                ? $l['minutes'] >= Reservation::MINUTES_RETARD_VERIFICATION
+                : $l['heures'] >= self::HEURES_RETARD_REMBOURSEMENT;
             $resume = fn(string $c) => [
                 'nb' => $cas->where('cas', $c)->count(),
                 'montant' => (float) $cas->where('cas', $c)->sum('montant'),
-                'en_retard' => $cas->where('cas', $c)->where('heures', '>=', self::HEURES_RETARD_REMBOURSEMENT)->count(),
+                'en_retard' => $cas->where('cas', $c)->filter($enRetard)->count(),
                 'plus_ancien_heures' => (int) ($cas->where('cas', $c)->max('heures') ?? 0),
+                'plus_ancien_minutes' => (int) ($cas->where('cas', $c)->max('minutes') ?? 0),
             ];
 
             return response()->json([
@@ -278,12 +282,14 @@ class PlateformeController extends Controller
                 'data' => [
                     'total' => $cas->count(),
                     'seuil_retard_heures' => self::HEURES_RETARD_REMBOURSEMENT,
+                    'seuil_retard_minutes' => Reservation::MINUTES_RETARD_VERIFICATION,
                     'resume' => [
-                        'paiement_tardif' => $resume('paiement_tardif'),
+                        'paiement_a_verifier' => $resume('paiement_a_verifier'),
                         'voyage_annule' => $resume('voyage_annule'),
-                        'sans_reference' => $resume('sans_reference'),
+                        'non_recu' => $resume('non_recu'),
+                        'attente_client' => $resume('attente_client'),
                     ],
-                    'cas' => $cas,
+                    'cas' => $cas->map(fn($l) => $l + ['en_retard' => $enRetard($l)])->values(),
                 ],
             ]);
         } catch (\Exception $e) {

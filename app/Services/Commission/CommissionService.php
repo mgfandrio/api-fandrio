@@ -8,7 +8,6 @@ use App\Models\Compagnies\Compagnie;
 use App\Models\Reservation\Reservation;
 use App\Models\Utilisateurs\Utilisateur;
 use App\Services\Notification\NotificationService;
-use App\Services\Paiement\PapiService;
 use Carbon\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -23,7 +22,10 @@ use Illuminate\Support\Facades\Log;
  * - Si N n'est pas atteint, la tranche est due 30 jours après son premier voyage.
  * - Non versée : rappel chaque jour, avertissement à 7 jours, suspension à 14 jours.
  *
- * Source unique de vérité, utilisée par les commandes planifiées, les écrans et le webhook PAPI.
+ * - Versement : la compagnie envoie la commission par mobile money sur un compte FANDRIO et
+ *   déclare la référence ; l'admin système vérifie puis confirme (ou refuse) le versement.
+ *
+ * Source unique de vérité, utilisée par les commandes planifiées et les écrans.
  */
 class CommissionService
 {
@@ -37,10 +39,6 @@ class CommissionService
     public const DELAI_MAX_JOURS = 30;
 
     public const SEUIL_DEFAUT = 5;
-
-    public function __construct(private PapiService $papi)
-    {
-    }
 
     // ---------------------------------------------------------------------
     // Journal
@@ -207,43 +205,103 @@ class CommissionService
     {
         $montant = $this->ariary($collecte->coll_montant_commission);
         $nb = $collecte->coll_nb_voyages;
-        $auto = $compagnie->comm_mode_versement === 'automatique';
-
-        // Mode automatique : le lien de paiement est préparé tout de suite
-        if ($auto && $this->papi->estConfigure()) {
-            try {
-                $this->creerLien($collecte);
-                $this->journaliser($compagnie->comp_id, 'lien_envoye',
-                    "Lien de paiement envoyé automatiquement ({$montant}).", $collecte->coll_id);
-            } catch (\Throwable $e) {
-                Log::warning('Commission : lien automatique impossible', ['coll_id' => $collecte->coll_id, 'erreur' => $e->getMessage()]);
-            }
-        }
 
         $this->notifierAdmins($compagnie->comp_id,
             'Commission FANDRIO à verser',
             "Vos {$nb} dernier" . ($nb > 1 ? 's' : '') . " voyage" . ($nb > 1 ? 's' : '') . " sont terminés : la commission de {$montant} est à verser. "
-            . ($auto ? 'Votre lien de paiement est prêt dans Portefeuille, réglez-le en un clic.' : 'Allez dans Portefeuille puis touchez « Verser la commission ».'));
+            . "Envoyez-la par mobile money sur un compte FANDRIO, puis saisissez la référence dans Portefeuille › « J'ai versé ».");
     }
 
-    /** Crée (ou recrée) le lien de paiement PAPI de la tranche. */
-    public function creerLien(Collecte $collecte): array
+    // ---------------------------------------------------------------------
+    // Versement déclaré par la compagnie, vérifié par FANDRIO
+    // ---------------------------------------------------------------------
+
+    /** Comptes mobile money de FANDRIO où verser la commission. */
+    public function comptesFandrio(bool $actifsSeulement = true): array
     {
-        $lien = $this->papi->creerLienPaiement([
-            'montant'          => (float) $collecte->coll_montant_commission,
-            'reference'        => 'COLLECTE-' . $collecte->coll_id,
-            'description'      => 'Commission FANDRIO — ' . $collecte->coll_nb_voyages . ' voyage(s) du '
-                . $collecte->coll_periode_debut->format('d/m/Y') . ' au ' . $collecte->coll_periode_fin->format('d/m/Y'),
-            'notification_url' => url('/api/papi/webhook/commission'),
-        ]);
+        return DB::table('fandrio_app.plateforme_comptes as pc')
+            ->join('fandrio_app.types_paiement as tp', 'tp.type_paie_id', '=', 'pc.type_paie_id')
+            ->when($actifsSeulement, fn ($q) => $q->where('pc.pc_actif', true))
+            ->orderBy('tp.type_paie_nom')
+            ->get(['pc.pc_id', 'pc.type_paie_id', 'tp.type_paie_nom', 'pc.pc_numero', 'pc.pc_titulaire', 'pc.pc_actif'])
+            ->map(fn ($c) => [
+                'id'           => (int) $c->pc_id,
+                'type_paie_id' => (int) $c->type_paie_id,
+                'operateur'    => $c->type_paie_nom,
+                'numero'       => $c->pc_numero,
+                'titulaire'    => $c->pc_titulaire,
+                'actif'        => (bool) $c->pc_actif,
+            ])->all();
+    }
 
-        $collecte->update([
-            'coll_mode'                => Collecte::MODE_PAPI,
-            'coll_papi_transaction_id' => $lien['transaction_id'],
-            'coll_papi_url'            => $lien['url'],
-        ]);
+    /**
+     * La compagnie déclare avoir envoyé la commission (référence mobile money).
+     * La tranche passe « à vérifier » ; les admins système sont prévenus.
+     */
+    public function declarerVersement(Collecte $collecte, int $typePaieId, string $reference, int $utilId): void
+    {
+        DB::transaction(function () use ($collecte, $typePaieId, $reference, $utilId) {
+            $c = Collecte::where('coll_id', $collecte->coll_id)->lockForUpdate()->firstOrFail();
+            if ((int) $c->coll_statut !== Collecte::EN_ATTENTE) {
+                throw new \RuntimeException((int) $c->coll_statut === Collecte::CONFIRMEE
+                    ? 'Cette commission est déjà versée.'
+                    : 'Ce versement est déjà déclaré : FANDRIO est en train de le vérifier.');
+            }
+            $dejaUtilisee = Collecte::where('coll_reference', $reference)->where('coll_id', '!=', $c->coll_id)
+                ->whereIn('coll_statut', [Collecte::CONFIRMEE, Collecte::DECLAREE])->exists();
+            if ($dejaUtilisee) {
+                throw new \RuntimeException('Cette référence a déjà été utilisée pour un autre versement.');
+            }
+            $c->update([
+                'coll_statut'       => Collecte::DECLAREE,
+                'coll_reference'    => $reference,
+                'coll_type_paie_id' => $typePaieId,
+                'coll_declaree_le'  => now(),
+                'coll_initie_par'   => $utilId,
+                'coll_refus_motif'  => null,
+            ]);
+        });
+        $collecte->refresh();
 
-        return $lien;
+        $montant = $this->ariary($collecte->coll_montant_commission);
+        $operateur = DB::table('fandrio_app.types_paiement')->where('type_paie_id', $typePaieId)->value('type_paie_nom');
+        $this->journaliser($collecte->comp_id, 'versement_declare',
+            "Versement de {$montant} déclaré ({$operateur}, référence {$reference}) : en attente de vérification par FANDRIO.",
+            $collecte->coll_id, $utilId, CollecteJournal::ACTEUR_COMPAGNIE);
+
+        $compNom = Compagnie::where('comp_id', $collecte->comp_id)->value('comp_nom');
+        $admins = Utilisateur::where('util_role', 3)->where('util_statut', 1)->pluck('util_id');
+        foreach ($admins as $id) {
+            try {
+                NotificationService::envoyer([
+                    'type'              => NotificationService::TYPE_COMMISSION_DECLAREE,
+                    'destinataire_type' => 3,
+                    'destinataire_id'   => $id,
+                    'titre'             => 'Commission versée à vérifier',
+                    'message'           => "{$compNom} déclare avoir versé {$montant} ({$operateur}, référence {$reference}). Vérifiez la référence sur le téléphone FANDRIO puis confirmez dans Collectes.",
+                ]);
+            } catch (\Throwable $e) {
+                // best-effort
+            }
+        }
+    }
+
+    /** FANDRIO ne trouve pas le versement : la tranche redevient « à verser ». */
+    public function refuserVersement(Collecte $collecte, string $motif, int $adminId): void
+    {
+        $n = Collecte::where('coll_id', $collecte->coll_id)->where('coll_statut', Collecte::DECLAREE)
+            ->update(['coll_statut' => Collecte::EN_ATTENTE, 'coll_refus_motif' => $motif, 'updated_at' => now()]);
+        if (!$n) {
+            throw new \RuntimeException("Ce versement n'est pas en attente de vérification.");
+        }
+        $collecte->refresh();
+        $montant = $this->ariary($collecte->coll_montant_commission);
+        $this->journaliser($collecte->comp_id, 'versement_refuse',
+            "Versement de {$montant} (référence {$collecte->coll_reference}) refusé par FANDRIO : {$motif}",
+            $collecte->coll_id, $adminId, CollecteJournal::ACTEUR_ADMIN);
+        $this->notifierAdmins($collecte->comp_id, 'Versement de commission non trouvé',
+            "FANDRIO n'a pas trouvé votre versement de {$montant} (référence {$collecte->coll_reference}). Motif : {$motif}. Vérifiez la référence et déclarez à nouveau dans Portefeuille.",
+            NotificationService::TYPE_COMMISSION_REFUSEE);
     }
 
     // ---------------------------------------------------------------------
@@ -261,6 +319,9 @@ class CommissionService
     {
         if ((int) $c->coll_statut === Collecte::CONFIRMEE) {
             return 'verse';
+        }
+        if ((int) $c->coll_statut === Collecte::DECLAREE) {
+            return 'declare';
         }
         $jours = self::joursEcoules($c);
         return $jours > self::GRACE_DAYS ? 'suspendu' : ($jours >= self::AVERTISSEMENT_JOURS ? 'averti' : 'a_verser');
@@ -332,34 +393,34 @@ class CommissionService
     }
 
     /**
-     * Marque une tranche comme versée et réactive la compagnie si à jour.
-     * Idempotent : ne fait rien si elle est déjà versée.
+     * Marque une tranche comme versée (confirmée par un admin système) et réactive
+     * la compagnie si elle est à jour. Idempotent.
      */
-    public function marquerCollecteReglee(Collecte $collecte, string $mode, ?string $papiTransactionId = null, ?int $confirmePar = null): bool
+    public function marquerCollecteReglee(Collecte $collecte, int $confirmePar): bool
     {
-        if ((int) $collecte->coll_statut === Collecte::CONFIRMEE) {
+        $declaree = (int) $collecte->coll_statut === Collecte::DECLAREE;
+        $n = Collecte::where('coll_id', $collecte->coll_id)
+            ->whereIn('coll_statut', [Collecte::EN_ATTENTE, Collecte::DECLAREE])
+            ->update([
+                'coll_statut'            => Collecte::CONFIRMEE,
+                'coll_date_confirmation' => now(),
+                'coll_paye_le'           => $declaree ? $collecte->coll_declaree_le : now(),
+                'coll_mode'              => $declaree ? Collecte::MODE_MOBILE_MONEY : Collecte::MODE_MANUEL,
+                'coll_confirme_par'      => $confirmePar,
+                'coll_refus_motif'       => null,
+                'updated_at'             => now(),
+            ]);
+        if (!$n) {
             return false;
         }
-
-        $collecte->update([
-            'coll_statut'              => Collecte::CONFIRMEE,
-            'coll_date_confirmation'   => now(),
-            'coll_paye_le'             => now(),
-            'coll_mode'                => $mode,
-            'coll_confirme_par'        => $confirmePar ?? $collecte->coll_confirme_par,
-            'coll_papi_transaction_id' => $papiTransactionId ?? $collecte->coll_papi_transaction_id,
-        ]);
+        $collecte->refresh();
 
         $montant = $this->ariary($collecte->coll_montant_commission);
-        if ($confirmePar) {
-            $this->journaliser($collecte->comp_id, 'versement_confirme',
-                "Versement de {$montant} confirmé par FANDRIO (reçu hors paiement en ligne).", $collecte->coll_id, $confirmePar, CollecteJournal::ACTEUR_ADMIN);
-        } else {
-            $lancePar = $collecte->initiePar;
-            $qui = $lancePar ? ' (lancé par ' . trim($lancePar->util_prenom . ' ' . $lancePar->util_nom) . ')' : '';
-            $this->journaliser($collecte->comp_id, 'versement_recu',
-                "Versement de {$montant} reçu par paiement en ligne{$qui}.", $collecte->coll_id, $collecte->coll_initie_par, CollecteJournal::ACTEUR_PAIEMENT);
-        }
+        $this->journaliser($collecte->comp_id, 'versement_confirme',
+            $declaree
+                ? "Versement de {$montant} (référence {$collecte->coll_reference}) vérifié et confirmé par FANDRIO."
+                : "Versement de {$montant} confirmé par FANDRIO (reçu en dehors de l'application).",
+            $collecte->coll_id, $confirmePar, CollecteJournal::ACTEUR_ADMIN);
 
         $this->notifierAdmins($collecte->comp_id, 'Commission versée — merci',
             "Votre versement de {$montant} a bien été reçu par FANDRIO.");
@@ -370,16 +431,96 @@ class CommissionService
     }
 
     // ---------------------------------------------------------------------
+    // Vue globale (admin système)
+    // ---------------------------------------------------------------------
+
+    /**
+     * Où en est la commission :
+     *  - a_venir     : billets en ligne vendus pour des voyages pas encore terminés (pas encore dû) ;
+     *  - non_reclame : voyages terminés, commission due, tranche pas encore atteinte ;
+     *  - a_verser    : tranches à verser par les compagnies (dont en_retard : 7 jours ou plus) ;
+     *  - a_verifier  : versements déclarés par les compagnies, à vérifier par FANDRIO ;
+     *  - encaisse    : versements confirmés, dans le portefeuille FANDRIO.
+     */
+    public function vueGlobale(): array
+    {
+        $taux = 0.05;
+        $vide = ['a_venir' => 0.0, 'non_reclame' => 0.0, 'a_verser' => 0.0, 'en_retard' => 0.0, 'a_verifier' => 0.0, 'encaisse' => 0.0];
+        $parCompagnie = [];
+
+        $base = fn () => DB::table('fandrio_app.reservations as r')
+            ->join('fandrio_app.voyages as v', 'v.voyage_id', '=', 'r.voyage_id')
+            ->join('fandrio_app.trajets as t', 't.traj_id', '=', 'v.traj_id')
+            ->whereIn('r.res_statut', [2, 6])->where('r.res_canal', 1)
+            ->groupBy('t.comp_id');
+
+        // Pas encore dû : voyages programmés ou en cours
+        foreach ($base()->whereIn('v.voyage_statut', [1, 2])->selectRaw('t.comp_id, SUM(r.montant_total) AS m')->get() as $l) {
+            $parCompagnie[(int) $l->comp_id] ??= $vide;
+            $parCompagnie[(int) $l->comp_id]['a_venir'] = round((float) $l->m * $taux, 2);
+        }
+        // Dû, tranche pas encore atteinte : commission figée, pas encore dans une tranche
+        foreach ($base()->whereNull('r.coll_id')->whereNotNull('r.res_commission')->selectRaw('t.comp_id, SUM(r.res_commission) AS m')->get() as $l) {
+            $parCompagnie[(int) $l->comp_id] ??= $vide;
+            $parCompagnie[(int) $l->comp_id]['non_reclame'] = round((float) $l->m, 2);
+        }
+
+        $limiteRetard = now()->subDays(self::AVERTISSEMENT_JOURS)->toDateString();
+        $collectes = Collecte::selectRaw('comp_id, coll_statut, SUM(coll_montant_commission) AS m, '
+                . 'SUM(CASE WHEN coll_statut = 1 AND coll_date_prevue <= ? THEN coll_montant_commission ELSE 0 END) AS retard', [$limiteRetard])
+            ->groupBy('comp_id', 'coll_statut')->get();
+        foreach ($collectes as $c) {
+            $id = (int) $c->comp_id;
+            $parCompagnie[$id] ??= $vide;
+            $cle = match ((int) $c->coll_statut) {
+                Collecte::EN_ATTENTE => 'a_verser',
+                Collecte::DECLAREE   => 'a_verifier',
+                default              => 'encaisse',
+            };
+            $parCompagnie[$id][$cle] = round($parCompagnie[$id][$cle] + (float) $c->m, 2);
+            $parCompagnie[$id]['en_retard'] = round($parCompagnie[$id]['en_retard'] + (float) $c->retard, 2);
+        }
+
+        $infos = Compagnie::whereIn('comp_id', array_keys($parCompagnie))
+            ->get(['comp_id', 'comp_nom', 'comp_suspendu_commission', 'comm_seuil_voyages'])->keyBy('comp_id');
+        $compagnies = collect($parCompagnie)->map(fn ($v, $id) => [
+            'comp_id'   => (int) $id,
+            'comp_nom'  => $infos[$id]->comp_nom ?? 'Compagnie supprimée',
+            'suspendue' => (bool) ($infos[$id]->comp_suspendu_commission ?? false),
+            'seuil'     => (int) ($infos[$id]->comm_seuil_voyages ?? self::SEUIL_DEFAUT),
+            'du'        => round($v['non_reclame'] + $v['a_verser'] + $v['a_verifier'], 2),
+        ] + $v)->sortByDesc('du')->values();
+
+        $somme = fn (string $k) => round((float) $compagnies->sum($k), 2);
+
+        return [
+            'totaux' => [
+                'a_venir'       => $somme('a_venir'),
+                'non_reclame'   => $somme('non_reclame'),
+                'a_verser'      => $somme('a_verser'),
+                'en_retard'     => $somme('en_retard'),
+                'a_verifier'    => $somme('a_verifier'),
+                'du'            => $somme('du'),
+                'encaisse'      => $somme('encaisse'),
+                'encaisse_mois' => round((float) Collecte::where('coll_statut', Collecte::CONFIRMEE)
+                    ->where('coll_date_confirmation', '>=', now()->startOfMonth())->sum('coll_montant_commission'), 2),
+                'nb_a_verifier' => Collecte::where('coll_statut', Collecte::DECLAREE)->count(),
+            ],
+            'compagnies' => $compagnies,
+        ];
+    }
+
+    // ---------------------------------------------------------------------
     // Outils
     // ---------------------------------------------------------------------
 
-    public function notifierAdmins(int $compId, string $titre, string $message): int
+    public function notifierAdmins(int $compId, string $titre, string $message, int $type = 8): int
     {
         $admins = Utilisateur::where('comp_id', $compId)->where('util_role', 2)->where('util_statut', 1)->pluck('util_id');
         foreach ($admins as $id) {
             try {
                 NotificationService::envoyer([
-                    'type'              => 8, // commission
+                    'type'              => $type, // 8 commission
                     'destinataire_type' => 2, // compagnie
                     'destinataire_id'   => $id,
                     'titre'             => $titre,
@@ -420,7 +561,7 @@ class CommissionService
             'nb_reservations'    => $c->coll_nb_reservations,
             'nb_billets'         => $c->coll_nb_billets,
             'statut'             => $c->coll_statut,
-            'statut_label'       => (int) $c->coll_statut === Collecte::CONFIRMEE ? 'Versée' : 'À verser',
+            'statut_label'       => match ((int) $c->coll_statut) { Collecte::CONFIRMEE => 'Versée', Collecte::DECLAREE => 'Versement à vérifier', default => 'À verser' },
             'etat'               => self::etat($c),
             'jours_ecoules'      => $jours,
             'date_prevue'        => $c->coll_date_prevue->format('d/m/Y'),
@@ -428,7 +569,10 @@ class CommissionService
             'suspension_le'      => $c->coll_date_prevue->copy()->addDays(self::GRACE_DAYS + 1)->format('d/m/Y'),
             'date_confirmation'  => $c->coll_date_confirmation?->format('d/m/Y H:i'),
             'mode'               => $c->coll_mode,
-            'lien_paiement'      => (int) $c->coll_statut === Collecte::EN_ATTENTE ? $c->coll_papi_url : null,
+            'reference'          => $c->coll_reference,
+            'operateur'          => $c->coll_type_paie_id ? DB::table('fandrio_app.types_paiement')->where('type_paie_id', $c->coll_type_paie_id)->value('type_paie_nom') : null,
+            'declaree_le'        => $c->coll_declaree_le?->format('d/m/Y H:i'),
+            'refus_motif'        => $c->coll_refus_motif,
             'initie_par'         => $initie ? trim($initie->util_prenom . ' ' . $initie->util_nom) : null,
             'confirme_par'       => $confirme ? trim($confirme->util_prenom . ' ' . $confirme->util_nom) : null,
             'payable'            => (int) $c->coll_statut === Collecte::EN_ATTENTE,

@@ -36,15 +36,11 @@ class Compagnie extends Model
         'comp_logo',
         'comp_statut',
         'comp_localisation',
-        'comm_mode_versement',
         'comm_seuil_voyages',
         'comm_actif',
         'comp_mode_vip',
         'comp_mode_premium',
-        'comp_suspendu_commission',
-        'comp_papi_api_key',
-        'comp_papi_webhook_secret',
-        'comp_papi_actif'
+        'comp_suspendu_commission'
     ];
 
     protected $casts = [
@@ -54,19 +50,7 @@ class Compagnie extends Model
         'comm_seuil_voyages' => 'integer',
         'comp_mode_vip' => 'boolean',
         'comp_mode_premium' => 'boolean',
-        'comp_suspendu_commission' => 'boolean',
-        // Chiffrés au repos (APP_KEY) — jamais exposés par l'API
-        'comp_papi_api_key' => 'encrypted',
-        'comp_papi_webhook_secret' => 'encrypted',
-        'comp_papi_actif' => 'boolean'
-    ];
-
-    /**
-     * Champs sensibles à ne jamais sérialiser dans les réponses API.
-     */
-    protected $hidden = [
-        'comp_papi_api_key',
-        'comp_papi_webhook_secret',
+        'comp_suspendu_commission' => 'boolean'
     ];
 
     /**

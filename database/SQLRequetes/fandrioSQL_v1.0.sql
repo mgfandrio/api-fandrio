@@ -18,6 +18,7 @@ DROP TABLE IF EXISTS fandrio_app.failed_jobs CASCADE;
 DROP TABLE IF EXISTS fandrio_app.sieges_reserves CASCADE;
 DROP TABLE IF EXISTS fandrio_app.plan_sieges CASCADE;
 DROP TABLE IF EXISTS fandrio_app.audit_places CASCADE;
+DROP TABLE IF EXISTS fandrio_app.demandes_partenaires CASCADE;
 DROP TABLE IF EXISTS fandrio_app.collecte_journal CASCADE;
 DROP TABLE IF EXISTS fandrio_app.collectes CASCADE;
 DROP TABLE IF EXISTS fandrio_app.commissions CASCADE;
@@ -429,7 +430,7 @@ CREATE TABLE fandrio_app.factures (
 -- =============================================================================
 CREATE TABLE fandrio_app.notifications (
     notif_id SERIAL PRIMARY KEY,
-    notif_type INTEGER NOT NULL CHECK (notif_type IN (1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18)),
+    notif_type INTEGER NOT NULL CHECK (notif_type IN (1, 2, 3, 4, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19)),
     -- 1: confirmation réservation client
     -- 2: rappel voyage (J-1, J-0)
     -- 3: annulation
@@ -445,6 +446,7 @@ CREATE TABLE fandrio_app.notifications (
     -- 16: départ automatique, embarquement non clôturé (compagnie de départ)
     -- 17: partenariat ajouté ou retiré
     -- 18: rappel de versement à régler au chauffeur (admin compagnie)
+    -- 19: nouvelle demande de partenariat depuis le site public (admin système)
     notif_destinataire_type INTEGER NOT NULL CHECK (notif_destinataire_type IN (1, 2, 3)), -- 1: utilisateur, 2: compagnie, 3: admin
     notif_destinataire_id INTEGER NOT NULL,
     notif_titre VARCHAR(200) NOT NULL,
@@ -543,6 +545,26 @@ CREATE TABLE fandrio_app.collecte_journal (
 CREATE INDEX idx_collecte_journal_comp ON fandrio_app.collecte_journal(comp_id, created_at DESC);
 CREATE INDEX idx_collecte_journal_coll ON fandrio_app.collecte_journal(coll_id);
 COMMENT ON TABLE fandrio_app.collecte_journal IS 'Historique des actions sur les commissions FANDRIO (tranches, rappels, versements, paramètres)';
+
+-- Demandes « Devenir partenaire » envoyées depuis le site public
+CREATE TABLE fandrio_app.demandes_partenaires (
+    dp_id SERIAL PRIMARY KEY,
+    dp_compagnie VARCHAR(200) NOT NULL,
+    dp_responsable VARCHAR(150) NOT NULL,
+    dp_telephone VARCHAR(20) NOT NULL,
+    dp_email VARCHAR(150) NULL,
+    dp_ville VARCHAR(100) NOT NULL,
+    dp_nb_voitures INTEGER NULL CHECK (dp_nb_voitures IS NULL OR dp_nb_voitures BETWEEN 1 AND 1000),
+    dp_message TEXT NULL,
+    dp_statut SMALLINT NOT NULL DEFAULT 1 CHECK (dp_statut IN (1, 2, 3, 4)), -- 1: nouvelle, 2: contactée, 3: devenue partenaire, 4: sans suite
+    dp_note TEXT NULL,
+    dp_traite_par INTEGER NULL REFERENCES fandrio_app.utilisateurs(util_id) ON DELETE SET NULL,
+    dp_traite_le TIMESTAMP NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE INDEX idx_demandes_partenaires_statut ON fandrio_app.demandes_partenaires(dp_statut, created_at DESC);
+COMMENT ON TABLE fandrio_app.demandes_partenaires IS 'Demandes de partenariat envoyées par les compagnies depuis le site public';
 
 
 -- =============================================================================

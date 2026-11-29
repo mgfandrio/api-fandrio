@@ -34,6 +34,7 @@ use App\Http\Controllers\AdminCompagnie\EquipeController;
 use App\Http\Controllers\AdminCompagnie\VersementController;
 use App\Http\Controllers\AdminCompagnie\CommissionPaiementController;
 use App\Http\Controllers\Webhook\PapiWebhookController;
+use App\Http\Controllers\Admin\DemandePartenaireController;
 use App\Http\Controllers\Notification\NotificationController;
 use Illuminate\Support\Facades\Route;
 
@@ -63,6 +64,9 @@ Route::middleware(['api.key'])->group(function () {
 
     // Provinces (public)
     Route::get('/provinces', [ProvinceController::class, 'index']);
+
+    // Demande « Devenir partenaire » depuis le site public (appelée par le serveur du site)
+    Route::post('/partenaires/demande', [DemandePartenaireController::class, 'creer'])->middleware('throttle:30,10');
 
     // Compagnies (public - accessible sans authentification)
     Route::prefix('compagnies')->group(function () {
@@ -164,6 +168,10 @@ Route::middleware(['api.key', 'auth:api', 'compte'])->group(function () {
 
 // Routes pour l'administrateur de la plateforme
 Route::middleware(['api.key', 'auth:api', 'compte', 'role:3'])->prefix('admin')->group(function () {
+    // Demandes de partenariat reçues depuis le site public
+    Route::get('/partenaires', [DemandePartenaireController::class, 'index']);
+    Route::patch('/partenaires/{id}', [DemandePartenaireController::class, 'mettreAJour']);
+
     // Gestion des utilisateurs
     Route::prefix('utilisateurs')->group(function () {
         Route::get('/recupListeUtilisateur', [UtilisateurController::class, 'index']);

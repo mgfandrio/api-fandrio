@@ -145,15 +145,7 @@ class VoyageurController extends Controller
                 ], 422);
             }
 
-            // Vérification des CIN existants en base
-            foreach ($cins as $cin) {
-                if ($this->voyageurService->verifierCinExiste($cin)) {
-                    return response()->json([
-                        'statut'  => false,
-                        'message' => 'Le CIN "' . $cin . '" existe déjà dans la base de données'
-                    ], 422);
-                }
-            }
+            // Une même personne peut voyager plusieurs fois : une CIN déjà connue n'est pas une erreur.
 
             // Ajout des voyageurs
             $voyageursCreer = $this->voyageurService->ajouterPlusieursVoyageurs(

@@ -131,7 +131,7 @@ CREATE TABLE fandrio_app.voyageurs (
     voya_nom VARCHAR(100) NULL,
     voya_prenom VARCHAR(100) NULL,
     voya_age INTEGER CHECK (voya_age > 0 AND voya_age < 150),
-    voya_cin VARCHAR(20) UNIQUE,
+    voya_cin VARCHAR(20), -- pas unique : une ligne par réservation, une personne voyage plusieurs fois
     voya_phone VARCHAR(20),
     voya_phone2 VARCHAR(20),
     util_id INTEGER NOT NULL REFERENCES fandrio_app.utilisateurs(util_id) ON DELETE CASCADE,
@@ -770,6 +770,7 @@ CREATE INDEX idx_compagnie_provinces_province ON fandrio_app.compagnie_provinces
 
 -- Voyageurs ("mes voyageurs" côté client)
 CREATE INDEX idx_voyageurs_utilisateur ON fandrio_app.voyageurs(util_id);
+CREATE INDEX idx_voyageurs_cin ON fandrio_app.voyageurs (voya_cin) WHERE voya_cin IS NOT NULL;
 CREATE INDEX idx_reservation_voyageurs_voyageur ON fandrio_app.reservation_voyageurs(voya_id);
 
 -- Réservations

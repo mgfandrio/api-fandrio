@@ -60,7 +60,7 @@ class VoyageurDTO
             'voya_nom'    => 'required|string|max:100',
             'voya_prenom' => 'required|string|max:100',
             'voya_age'    => 'nullable|integer|min:1|max:149',
-            'voya_cin'    => 'nullable|string|max:20|unique:fandrio_app.voyageurs,voya_cin',
+            'voya_cin'    => 'nullable|string|max:20',
             'voya_phone'  => ['nullable', 'string', new TelephoneMalgache],
             'voya_phone2' => ['nullable', 'string', new TelephoneMalgache],
             'util_id'     => 'required|integer|exists:fandrio_app.utilisateurs,util_id'
@@ -94,7 +94,7 @@ class VoyageurDTO
             'voya_nom'    => 'sometimes|required|string|max:100',
             'voya_prenom' => 'sometimes|required|string|max:100',
             'voya_age'    => 'sometimes|nullable|integer|min:1|max:149',
-            'voya_cin'    => 'sometimes|nullable|string|max:20|unique:fandrio_app.voyageurs,voya_cin,' . $idVoyageur . ',voya_id',
+            'voya_cin'    => 'sometimes|nullable|string|max:20',
             'voya_phone'  => ['sometimes', 'nullable', 'string', new TelephoneMalgache],
             'voya_phone2' => ['sometimes', 'nullable', 'string', new TelephoneMalgache],
         ];

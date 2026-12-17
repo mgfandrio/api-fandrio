@@ -18,7 +18,7 @@ class VoyageController extends Controller
     public function index(Request $request): JsonResponse
     {
          try {
-            $filtres = $request->only(['date_debut', 'date_fin', 'statut', 'a_venir', 'passes', 'publie', 'traj_id', 'voit_id', 'chauff_id', 'per_page', 'sort_field', 'sort_direction']);
+            $filtres = $request->only(['date_debut', 'date_fin', 'statut', 'a_venir', 'passes', 'publie', 'traj_id', 'voit_id', 'chauff_id', 'categorie', 'per_page', 'sort_field', 'sort_direction']);
             $resultat = $this->voyageService->listerVoyages($filtres);
 
             return response()->json([

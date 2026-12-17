@@ -380,6 +380,14 @@ class VoyageService
             $query->where('traj_id', $filtres['traj_id']);
         }
 
+        // Filtrage par catégorie du trajet (classique, vip, premium)
+        if (in_array($filtres['categorie'] ?? null, ['classique', 'vip', 'premium'], true)) {
+            $categorie = $filtres['categorie'];
+            $query->whereHas('trajet', fn($q) => $categorie === 'classique'
+                ? $q->where(fn($c) => $c->where('traj_categorie', 'classique')->orWhereNull('traj_categorie'))
+                : $q->where('traj_categorie', $categorie));
+        }
+
         // Filtrage par véhicule
         if (isset($filtres['voit_id'])) {
             $query->where('voit_id', $filtres['voit_id']);

@@ -167,15 +167,60 @@ class PasserelleController extends Controller
         if ($request->filled('comp_id')) {
             $q->where('comp_id', (int) $request->comp_id);
         }
+        if ($request->filled('reversement')) {
+            $q->whereHas('reversement', fn($r) => $r->where('rv_statut', $request->reversement));
+        }
         $page = $q->paginate(min((int) $request->get('per_page', 30), 100));
+        $noms = DB::table('fandrio_app.compagnies')->whereIn('comp_id', $page->getCollection()->pluck('comp_id'))->pluck('comp_nom', 'comp_id');
+        $billets = DB::table('fandrio_app.reservations')->whereIn('res_id', $page->getCollection()->pluck('res_id'))->pluck('res_numero', 'res_id');
         $totaux = TransactionPaiement::where('tp_statut', TransactionPaiement::REUSSIE)
+            ->when($request->filled('comp_id'), fn($t) => $t->where('comp_id', (int) $request->comp_id))
             ->selectRaw('COUNT(*) AS n, COALESCE(SUM(tp_montant),0) AS encaisse, COALESCE(SUM(tp_commission),0) AS commission')->first();
 
         return response()->json(['statut' => true, 'data' => [
-            'transactions' => $page->getCollection()->map(fn($t) => $this->passerelle->formaterTransaction($t)),
+            'transactions' => $page->getCollection()->map(fn($t) => $this->passerelle->formaterTransaction($t) + [
+                'id' => $t->tp_id,
+                'compagnie' => $noms[$t->comp_id] ?? null,
+                'res_numero' => $billets[$t->res_id] ?? null,
+            ]),
             'totaux' => ['nombre' => (int) $totaux->n, 'encaisse' => (float) $totaux->encaisse, 'commission' => (float) $totaux->commission],
+            'a_traiter' => $this->aTraiter(),
             'pagination' => ['total' => $page->total(), 'current_page' => $page->currentPage(), 'last_page' => $page->lastPage()],
         ]]);
+    }
+
+    /** Cas que FANDRIO doit régler à la main : paiements à rembourser, reversements bloqués. */
+    private function aTraiter(): array
+    {
+        $rembourser = TransactionPaiement::where('tp_statut', TransactionPaiement::A_REMBOURSER)->count();
+        $bloques = ReversementCompagnie::where('rv_statut', ReversementCompagnie::BLOQUE)->count();
+        return ['a_rembourser' => $rembourser, 'reversements_bloques' => $bloques, 'total' => $rembourser + $bloques];
+    }
+
+    /** GET /api/admin/passerelles/a-traiter : pastille du menu. */
+    public function compteur(): JsonResponse
+    {
+        return response()->json(['statut' => true, 'data' => $this->aTraiter()]);
+    }
+
+    /**
+     * POST /api/admin/transactions-paiement/{id}/rembourse  { reference }
+     * FANDRIO a renvoyé l'argent au client (paiement arrivé après la libération des sièges).
+     */
+    public function marquerRembourse(Request $request, int $id): JsonResponse
+    {
+        $d = $request->validate(['reference' => 'required|string|min:3|max:100'], [], ['reference' => 'référence du remboursement']);
+        $t = TransactionPaiement::findOrFail($id);
+        if ($t->tp_statut !== TransactionPaiement::A_REMBOURSER) {
+            return response()->json(['statut' => false, 'message' => 'Ce paiement n’est pas à rembourser.'], 422);
+        }
+        $t->update([
+            'tp_statut' => TransactionPaiement::REMBOURSEE,
+            'tp_message' => 'Remboursé au client, référence ' . trim($d['reference']),
+            'tp_donnees' => array_merge((array) $t->tp_donnees, ['remboursement' => ['reference' => trim($d['reference']), 'par' => Auth::id(), 'le' => now()->toIso8601String()]]),
+        ]);
+        Log::info('Passerelle : paiement remboursé', ['tp_id' => $t->tp_id, 'par' => Auth::id()]);
+        return response()->json(['statut' => true, 'message' => 'Remboursement enregistré.']);
     }
 
     /** GET /api/admin/reversements?statut= */
@@ -233,7 +278,27 @@ class PasserelleController extends Controller
             ->selectRaw('COALESCE(SUM(tp_montant),0) AS encaisse, COALESCE(SUM(tp_commission),0) AS commission, COALESCE(SUM(tp_montant_compagnie),0) AS du')->first();
         $recu = (float) ReversementCompagnie::where('comp_id', $compId)->where('rv_statut', ReversementCompagnie::ENVOYE)->sum('rv_montant');
 
+        $operateurs = DB::table('fandrio_app.compagnie_paiements as cp')
+            ->join('fandrio_app.types_paiement as t', 't.type_paie_id', '=', 'cp.type_paie_id')
+            ->where('cp.comp_id', $compId)->where('t.type_paie_type', 1)->orderBy('cp.type_paie_id')
+            ->get(['cp.type_paie_id', 't.type_paie_nom', 'cp.comp_paie_numero', 'cp.comp_paie_titulaire', 'cp.comp_paie_verifie_le'])
+            ->map(function ($m) use ($compId) {
+                $r = $this->passerelle->reglage((int) $m->type_paie_id);
+                return [
+                    'type_paie_id' => (int) $m->type_paie_id,
+                    'operateur' => $m->type_paie_nom,
+                    'numero' => $m->comp_paie_numero,
+                    'titulaire' => $m->comp_paie_titulaire,
+                    'verifie_le' => $m->comp_paie_verifie_le ? \Carbon\Carbon::parse($m->comp_paie_verifie_le)->format('d/m/Y H:i') : null,
+                    // FANDRIO encaisse pour cet opérateur (simulation ou API) / paiement direct effectivement proposé aux clients
+                    'passerelle_active' => (bool) $r?->estAutomatique(),
+                    'reel' => $r?->pp_pilote === PasserellePaiement::API,
+                    'automatique' => $this->passerelle->estAutomatique($compId, (int) $m->type_paie_id),
+                ];
+            });
+
         return response()->json(['statut' => true, 'data' => [
+            'operateurs' => $operateurs,
             'totaux' => ['encaisse' => (float) $tot->encaisse, 'commission' => (float) $tot->commission, 'du' => (float) $tot->du, 'recu' => $recu, 'en_cours' => round((float) $tot->du - $recu, 2)],
             'ventes' => $page->getCollection()->map(fn($t) => $this->passerelle->formaterTransaction($t)),
             'pagination' => ['total' => $page->total(), 'current_page' => $page->currentPage(), 'last_page' => $page->lastPage()],

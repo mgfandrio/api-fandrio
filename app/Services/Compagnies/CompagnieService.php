@@ -510,11 +510,27 @@ class CompagnieService
      */
     private function synchroniserModesPaiement(int $compagnieId, array $nouveauxModesPaiement): void
     {
+        // Un numéro inchangé garde sa vérification (paiement direct FANDRIO) ; un numéro modifié doit être reconfirmé
+        $verifies = DB::table('fandrio_app.compagnie_paiements')
+            ->where('comp_id', $compagnieId)->whereNotNull('comp_paie_verifie_le')
+            ->get(['type_paie_id', 'comp_paie_numero', 'comp_paie_verifie_le', 'comp_paie_verifie_par', 'comp_paie_titulaire_operateur'])
+            ->keyBy('type_paie_id');
+
         DB::table('fandrio_app.compagnie_paiements')
             ->where('comp_id', $compagnieId)
             ->delete();
 
         $this->associerModesPaiement($compagnieId, $nouveauxModesPaiement);
+
+        foreach ($verifies as $typeId => $v) {
+            DB::table('fandrio_app.compagnie_paiements')
+                ->where('comp_id', $compagnieId)->where('type_paie_id', $typeId)->where('comp_paie_numero', $v->comp_paie_numero)
+                ->update([
+                    'comp_paie_verifie_le' => $v->comp_paie_verifie_le,
+                    'comp_paie_verifie_par' => $v->comp_paie_verifie_par,
+                    'comp_paie_titulaire_operateur' => $v->comp_paie_titulaire_operateur,
+                ]);
+        }
     }
 
     /**

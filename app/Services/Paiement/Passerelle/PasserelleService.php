@@ -494,6 +494,7 @@ class PasserelleService
             'confirme_le' => $t->tp_confirme_le?->format('d/m/Y H:i'),
             'cree_le' => $t->created_at?->format('d/m/Y H:i'),
             'reversement' => $rv ? [
+                'id' => $rv->rv_id,
                 'statut' => $rv->rv_statut,
                 'montant' => (float) $rv->rv_montant,
                 'numero' => $rv->rv_numero,

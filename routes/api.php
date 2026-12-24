@@ -219,6 +219,8 @@ Route::middleware(['api.key', 'auth:api', 'compte', 'role:3'])->prefix('admin')-
     Route::get('/passerelles', [PasserelleController::class, 'reglages']);
     Route::put('/passerelles/{typePaieId}', [PasserelleController::class, 'modifierReglage'])->whereNumber('typePaieId');
     Route::get('/transactions-paiement', [PasserelleController::class, 'transactions']);
+    Route::post('/transactions-paiement/{id}/rembourse', [PasserelleController::class, 'marquerRembourse'])->whereNumber('id');
+    Route::get('/passerelles/a-traiter', [PasserelleController::class, 'compteur']);
     Route::get('/reversements', [PasserelleController::class, 'reversements']);
     Route::post('/reversements/{id}/relancer', [PasserelleController::class, 'relancer'])->whereNumber('id');
 

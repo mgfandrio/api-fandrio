@@ -143,7 +143,7 @@ class UtilisateurService
         $utilisateur = Utilisateur::where('util_role', 1)->findOrFail($utilisateurId);
 
         if (!in_array($nouveauStatut, [1, 2, 3])) {
-            throw new \Exception('Statut invalide. Utilisez 1 pour actif, 2 pour inactif ou 3 pour supprimé.');
+            throw new \Exception('Ce changement d\'état n\'est pas possible. Actualisez la page et réessayez.');
         }
 
         $utilisateur->update(['util_statut' => $nouveauStatut]);

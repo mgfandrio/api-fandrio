@@ -15,8 +15,13 @@ class ReversementCompagnie extends Model
     public const ECHOUE = 'echoue';
     public const BLOQUE = 'bloque';
 
+    /** Part de la compagnie sur le billet (envoyée au paiement). */
+    public const TYPE_PART = 'part';
+    /** Commission rendue par FANDRIO (voyage annulé par la compagnie). */
+    public const TYPE_COMMISSION = 'commission';
+
     protected $fillable = [
-        'tp_id', 'comp_id', 'type_paie_id', 'rv_numero', 'rv_titulaire', 'rv_montant', 'rv_statut',
+        'tp_id', 'rv_type', 'comp_id', 'type_paie_id', 'rv_numero', 'rv_titulaire', 'rv_montant', 'rv_statut',
         'rv_tentatives', 'rv_prochaine_tentative', 'rv_reference_operateur', 'rv_message', 'rv_envoye_le',
     ];
 

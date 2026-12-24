@@ -58,7 +58,7 @@ class PasserelleController extends Controller
                 'data' => $this->pourClient($transaction),
             ]);
         } catch (\RuntimeException $e) {
-            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 422);
         } catch (\Throwable $e) {
             return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 400);
         }
@@ -160,7 +160,7 @@ class PasserelleController extends Controller
     /** GET /api/admin/transactions-paiement?statut=&comp_id=&per_page= */
     public function transactions(Request $request): JsonResponse
     {
-        $q = TransactionPaiement::with(['typePaiement', 'reversement'])->orderByDesc('tp_id');
+        $q = TransactionPaiement::with(['typePaiement', 'reversement', 'restitution'])->orderByDesc('tp_id');
         if ($request->filled('statut')) {
             $q->where('tp_statut', $request->statut);
         }
@@ -168,9 +168,12 @@ class PasserelleController extends Controller
             $q->where('comp_id', (int) $request->comp_id);
         }
         if ($request->filled('reversement')) {
-            $q->whereHas('reversement', fn($r) => $r->where('rv_statut', $request->reversement));
+            $q->whereExists(fn($r) => $r->from('fandrio_app.reversements_compagnie as rvf')
+                ->whereColumn('rvf.tp_id', 'fandrio_app.transactions_paiement.tp_id')->where('rvf.rv_statut', $request->reversement));
         }
         $page = $q->paginate(min((int) $request->get('per_page', 30), 100));
+        $rendue = (float) ReversementCompagnie::where('rv_type', ReversementCompagnie::TYPE_COMMISSION)
+            ->when($request->filled('comp_id'), fn($r) => $r->where('comp_id', (int) $request->comp_id))->sum('rv_montant');
         $noms = DB::table('fandrio_app.compagnies')->whereIn('comp_id', $page->getCollection()->pluck('comp_id'))->pluck('comp_nom', 'comp_id');
         $billets = DB::table('fandrio_app.reservations')->whereIn('res_id', $page->getCollection()->pluck('res_id'))->pluck('res_numero', 'res_id');
         $totaux = TransactionPaiement::where('tp_statut', TransactionPaiement::REUSSIE)
@@ -183,7 +186,13 @@ class PasserelleController extends Controller
                 'compagnie' => $noms[$t->comp_id] ?? null,
                 'res_numero' => $billets[$t->res_id] ?? null,
             ]),
-            'totaux' => ['nombre' => (int) $totaux->n, 'encaisse' => (float) $totaux->encaisse, 'commission' => (float) $totaux->commission],
+            'totaux' => [
+                'nombre' => (int) $totaux->n,
+                'encaisse' => (float) $totaux->encaisse,
+                // Commission nette : moins celle rendue aux compagnies (voyages annulés par elles)
+                'commission' => round((float) $totaux->commission - $rendue, 2),
+                'commission_rendue' => $rendue,
+            ],
             'a_traiter' => $this->aTraiter(),
             'pagination' => ['total' => $page->total(), 'current_page' => $page->currentPage(), 'last_page' => $page->lastPage()],
         ]]);
@@ -250,7 +259,7 @@ class PasserelleController extends Controller
                 'data' => $this->formaterReversement($rv),
             ]);
         } catch (\RuntimeException $e) {
-            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 422);
         }
     }
 
@@ -263,7 +272,7 @@ class PasserelleController extends Controller
             $r = $this->passerelle->verifierNumero((int) Auth::user()->comp_id, $typePaieId, (int) Auth::id());
             return response()->json(['statut' => true, 'message' => 'Numéro confirmé : ' . $r['numero'] . ($r['titulaire'] ? ' (' . $r['titulaire'] . ')' : '') . '.', 'data' => $r]);
         } catch (\RuntimeException $e) {
-            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 422);
         }
     }
 
@@ -271,12 +280,14 @@ class PasserelleController extends Controller
     public function releveCompagnie(Request $request): JsonResponse
     {
         $compId = (int) Auth::user()->comp_id;
-        $page = TransactionPaiement::with(['typePaiement', 'reversement'])
+        $page = TransactionPaiement::with(['typePaiement', 'reversement', 'restitution'])
             ->where('comp_id', $compId)->whereIn('tp_statut', [TransactionPaiement::REUSSIE])
             ->orderByDesc('tp_id')->paginate(min((int) $request->get('per_page', 30), 100));
         $tot = TransactionPaiement::where('comp_id', $compId)->where('tp_statut', TransactionPaiement::REUSSIE)
             ->selectRaw('COALESCE(SUM(tp_montant),0) AS encaisse, COALESCE(SUM(tp_commission),0) AS commission, COALESCE(SUM(tp_montant_compagnie),0) AS du')->first();
         $recu = (float) ReversementCompagnie::where('comp_id', $compId)->where('rv_statut', ReversementCompagnie::ENVOYE)->sum('rv_montant');
+        // Commission rendue par FANDRIO après une annulation : due à la compagnie, plus gardée par FANDRIO
+        $rendue = (float) ReversementCompagnie::where('comp_id', $compId)->where('rv_type', ReversementCompagnie::TYPE_COMMISSION)->sum('rv_montant');
 
         $operateurs = DB::table('fandrio_app.compagnie_paiements as cp')
             ->join('fandrio_app.types_paiement as t', 't.type_paie_id', '=', 'cp.type_paie_id')
@@ -299,7 +310,14 @@ class PasserelleController extends Controller
 
         return response()->json(['statut' => true, 'data' => [
             'operateurs' => $operateurs,
-            'totaux' => ['encaisse' => (float) $tot->encaisse, 'commission' => (float) $tot->commission, 'du' => (float) $tot->du, 'recu' => $recu, 'en_cours' => round((float) $tot->du - $recu, 2)],
+            'totaux' => [
+                'encaisse' => (float) $tot->encaisse,
+                'commission' => round((float) $tot->commission - $rendue, 2),
+                'commission_rendue' => $rendue,
+                'du' => round((float) $tot->du + $rendue, 2),
+                'recu' => $recu,
+                'en_cours' => round((float) $tot->du + $rendue - $recu, 2),
+            ],
             'ventes' => $page->getCollection()->map(fn($t) => $this->passerelle->formaterTransaction($t)),
             'pagination' => ['total' => $page->total(), 'current_page' => $page->currentPage(), 'last_page' => $page->lastPage()],
         ]]);

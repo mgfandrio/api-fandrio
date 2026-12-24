@@ -15,7 +15,8 @@ class RechercheVoyageDTO
         public ?int $placesMin = null,
         public ?float $prixMax = null,
         public ?string $heureDepartMin = null,
-        public ?string $heureDepartMax = null
+        public ?string $heureDepartMax = null,
+        public ?string $categorie = null
     ) {}
 
 
@@ -32,7 +33,8 @@ class RechercheVoyageDTO
             placesMin: $data['places_min'] ?? null,
             prixMax: $data['prix_max'] ?? null,
             heureDepartMin: $data['heure_depart_min'] ?? null,
-            heureDepartMax: $data['heure_depart_max'] ?? null
+            heureDepartMax: $data['heure_depart_max'] ?? null,
+            categorie: $data['categorie'] ?? null
         );
     }
 

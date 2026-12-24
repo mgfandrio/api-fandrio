@@ -99,6 +99,10 @@ class RemboursementController extends Controller
                         'heure' => $r->voyage?->voyage_heure_depart,
                     ],
                     'montant' => (float) ($r->res_remb_montant ?? $r->montant_avance),
+                    // Payé en direct (FANDRIO a gardé sa commission) : rendue à la compagnie une fois le client remboursé
+                    'commission_fandrio_rendue' => (int) $r->res_remb_motif === 1 && $r->res_commission_prelevee
+                        ? (float) \App\Models\Paiements\TransactionPaiement::where('res_id', $r->res_id)->where('tp_statut', 'reussie')->sum('tp_commission')
+                        : 0,
                     'statut' => $r->res_remb_statut,
                     'statut_label' => match ((int) $r->res_remb_statut) {
                         1 => (int) $r->res_remb_contestations > 0 ? 'Le client n\'a rien reçu' : 'À rembourser',
@@ -188,7 +192,8 @@ class RemboursementController extends Controller
         try {
             $compagnieId = $this->getCompagnieUtilisateur();
 
-            return DB::transaction(function () use ($request, $resId, $compagnieId) {
+            $aRendre = null; // réservation dont FANDRIO doit rendre la commission, après l'enregistrement
+            $reponse = DB::transaction(function () use ($request, $resId, $compagnieId, &$aRendre) {
                 $reservation = Reservation::with(['utilisateur', 'voyage.trajet.provinceDepart', 'voyage.trajet.provinceArrivee'])
                     ->whereHas('voyage.trajet', fn($q) => $q->where('comp_id', $compagnieId))
                     ->where('res_id', $resId)
@@ -212,6 +217,10 @@ class RemboursementController extends Controller
                     'res_remb_confirme_le' => $guichet ? now() : null,
                     'res_remb_relance_le' => now(),
                 ]);
+                // Voyage annulé par la compagnie, payé en direct : FANDRIO lui rend sa commission
+                if ((int) $reservation->res_remb_motif === 1 && $reservation->res_commission_prelevee) {
+                    $aRendre = $reservation;
+                }
                 if ($guichet) {
                     return response()->json(['statut' => true, 'message' => 'Remboursement enregistré.']);
                 }
@@ -238,6 +247,16 @@ class RemboursementController extends Controller
                     'message' => 'Remboursement enregistré. Le client va confirmer qu\'il l\'a bien reçu.',
                 ]);
             });
+
+            if ($aRendre) {
+                try {
+                    app(\App\Services\Paiement\Passerelle\PasserelleService::class)->rendreCommission($aRendre->fresh());
+                } catch (\Throwable $e) {
+                    // Le suivi planifié ne la recrée pas : on alerte dans les journaux pour une relance manuelle
+                    Log::error('Restitution de commission impossible', ['res_id' => $aRendre->res_id, 'erreur' => $e->getMessage()]);
+                }
+            }
+            return $reponse;
         } catch (\Exception $e) {
             Log::error('marquerTraite error: ' . $e->getMessage());
             return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);

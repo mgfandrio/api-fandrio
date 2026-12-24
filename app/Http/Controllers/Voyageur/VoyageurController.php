@@ -40,7 +40,7 @@ class VoyageurController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut'  => false,
-                'message' => 'Erreur lors de la récupération des voyageurs: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -72,7 +72,7 @@ class VoyageurController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut'  => false,
-                'message' => 'Erreur lors de la récupération du voyageur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -114,7 +114,7 @@ class VoyageurController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut'  => false,
-                'message' => 'Erreur lors de l\'ajout du voyageur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -170,7 +170,7 @@ class VoyageurController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut'  => false,
-                'message' => 'Erreur lors de l\'ajout des voyageurs: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -218,7 +218,7 @@ class VoyageurController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut'  => false,
-                'message' => 'Erreur lors de la modification du voyageur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -260,7 +260,7 @@ class VoyageurController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut'  => false,
-                'message' => 'Erreur lors de la suppression du voyageur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -316,7 +316,7 @@ class VoyageurController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut'  => false,
-                'message' => 'Erreur lors de la suppression des voyageurs: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -354,7 +354,7 @@ class VoyageurController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut'  => false,
-                'message' => 'Erreur lors de la récupération des voyageurs: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }

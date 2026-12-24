@@ -58,6 +58,8 @@ class NotificationController extends Controller
             'statut' => true,
             'count' => $count,
             'urgentes' => $urgentes,
+            // Canal temps réel de ses notifications (signal sans contenu)
+            'canal' => NotificationService::canalDe((int) $user->util_id),
         ]);
     }
 

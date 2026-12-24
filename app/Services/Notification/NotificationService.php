@@ -59,7 +59,24 @@ class NotificationService
             $data
         )->afterCommit();
 
+        // Signal en direct au back-office (sans contenu) : la cloche se met à jour aussitôt
+        try {
+            event(new \App\Events\NotificationRecue(
+                self::canalDe((int) $data['destinataire_id']),
+                (int) $data['type'],
+                in_array((int) $data['type'], self::TYPES_URGENTS, true)
+            ));
+        } catch (\Throwable $e) {
+            \Illuminate\Support\Facades\Log::warning('Signal de notification non envoyé', ['erreur' => $e->getMessage()]);
+        }
+
         return $notification;
+    }
+
+    /** Canal temps réel des notifications d'un utilisateur : code secret dérivé de la clé de l'application. */
+    public static function canalDe(int $utilId): string
+    {
+        return 'notifications.' . substr(hash_hmac('sha256', 'notifications:' . $utilId, (string) config('app.key')), 0, 40);
     }
 
     /**

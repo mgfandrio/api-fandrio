@@ -17,14 +17,14 @@ class VerifierRole
         if (!$utilisateur) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Utilisateur non authentifié'
+                'message' => 'Votre session a expiré. Reconnectez-vous.'
             ], 401);
         }
 
         if (!in_array($utilisateur->util_role, $roles)) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Accès non autorisé pour votre rôle'
+                'message' => 'Cette action n\'est pas autorisée avec votre compte.'
             ], 403);
         }
 

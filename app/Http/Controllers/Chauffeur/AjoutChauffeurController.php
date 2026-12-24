@@ -32,7 +32,7 @@ class AjoutChauffeurController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Ajout d\' un nouveau chauffeur echoue: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }

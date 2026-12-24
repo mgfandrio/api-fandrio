@@ -820,7 +820,9 @@ COMMENT ON TABLE fandrio_app.transactions_paiement IS 'Paiements des clients enc
 -- 3. REVERSEMENTS (FANDRIO → compagnie, même opérateur) -----------------------------
 CREATE TABLE fandrio_app.reversements_compagnie (
     rv_id SERIAL PRIMARY KEY,
-    tp_id INTEGER NOT NULL UNIQUE REFERENCES fandrio_app.transactions_paiement(tp_id) ON DELETE CASCADE,
+    tp_id INTEGER NOT NULL REFERENCES fandrio_app.transactions_paiement(tp_id) ON DELETE CASCADE,
+    -- part : part de la compagnie sur le billet ; commission : commission rendue par FANDRIO (voyage annulé par la compagnie)
+    rv_type VARCHAR(12) NOT NULL DEFAULT 'part' CONSTRAINT reversements_compagnie_rv_type_check CHECK (rv_type IN ('part', 'commission')),
     comp_id INTEGER NOT NULL REFERENCES fandrio_app.compagnies(comp_id) ON DELETE CASCADE,
     type_paie_id INTEGER NOT NULL REFERENCES fandrio_app.types_paiement(type_paie_id),
     rv_numero VARCHAR(20) NOT NULL,                       -- numéro de la compagnie au moment de l'envoi
@@ -834,7 +836,8 @@ CREATE TABLE fandrio_app.reversements_compagnie (
     rv_message VARCHAR(300) NULL,
     rv_envoye_le TIMESTAMP NULL,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT reversements_compagnie_tp_type_key UNIQUE (tp_id, rv_type) -- un envoi de chaque type par paiement
 );
 CREATE INDEX idx_reversements_a_faire ON fandrio_app.reversements_compagnie (rv_prochaine_tentative) WHERE rv_statut IN ('a_envoyer', 'echoue');
 CREATE INDEX idx_reversements_comp ON fandrio_app.reversements_compagnie (comp_id, created_at);

@@ -197,7 +197,7 @@ class TrajetService
             ->findOrFail($trajetId);
         
         if (!in_array($statut, [1, 2])) {
-            throw new \Exception('Statut invalide. Utilisez 1 pour actif et 2 pour inactif.');
+            throw new \Exception('Ce changement d\'état n\'est pas possible. Actualisez la page et réessayez.');
         }
 
         $trajet->update(['traj_statut' => $statut]);

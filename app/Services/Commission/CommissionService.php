@@ -484,10 +484,13 @@ class CommissionService
         // Commission gardée au moment du paiement (passerelle) : déjà dans le portefeuille FANDRIO
         $preleve = DB::table('fandrio_app.transactions_paiement')->where('tp_statut', 'reussie')
             ->groupBy('comp_id')->selectRaw('comp_id, SUM(tp_commission) AS m')->get();
+        // ... moins la commission rendue aux compagnies (voyages annulés par elles)
+        $rendue = DB::table('fandrio_app.reversements_compagnie')->where('rv_type', 'commission')
+            ->groupBy('comp_id')->selectRaw('comp_id, SUM(rv_montant) AS m')->pluck('m', 'comp_id');
         foreach ($preleve as $l) {
             $id = (int) $l->comp_id;
             $parCompagnie[$id] ??= $vide;
-            $parCompagnie[$id]['encaisse'] = round($parCompagnie[$id]['encaisse'] + (float) $l->m, 2);
+            $parCompagnie[$id]['encaisse'] = round($parCompagnie[$id]['encaisse'] + (float) $l->m - (float) ($rendue[$id] ?? 0), 2);
         }
 
         $infos = Compagnie::whereIn('comp_id', array_keys($parCompagnie))

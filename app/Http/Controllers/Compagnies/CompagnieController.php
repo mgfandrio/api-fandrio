@@ -460,7 +460,7 @@ class CompagnieController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur lors de l\'upload du logo: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -511,7 +511,7 @@ class CompagnieController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur lors de la suppression du logo: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }

@@ -90,7 +90,7 @@ class PaiementVerificationController extends Controller
                     . ($reste > 0 ? ' Reste à payer au guichet : ' . $this->service->ariary($reste) . '.' : ''),
             ]);
         } catch (\RuntimeException $e) {
-            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 422);
         } catch (\Exception $e) {
             return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
@@ -104,7 +104,7 @@ class PaiementVerificationController extends Controller
             $this->service->refuser($this->reservation($resId), Auth::user(), $request->input('motif'));
             return response()->json(['statut' => true, 'message' => 'Paiement refusé. Les places sont de nouveau en vente et le client est prévenu.']);
         } catch (\RuntimeException $e) {
-            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 422);
         } catch (\Exception $e) {
             return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
@@ -166,7 +166,7 @@ class PaiementVerificationController extends Controller
             $montant = $this->service->reglerReste($this->reservation($resId), Auth::user());
             return response()->json(['statut' => true, 'message' => 'Reste de ' . $this->service->ariary($montant) . ' encaissé. Le billet est entièrement payé.']);
         } catch (\RuntimeException $e) {
-            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 422);
         } catch (\Exception $e) {
             return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }

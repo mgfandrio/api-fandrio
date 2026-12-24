@@ -140,7 +140,7 @@ class RemboursementClientController extends Controller
                     : 'C\'est noté : la compagnie est prévenue et doit vous renvoyer le remboursement.',
             ]);
         } catch (\RuntimeException $e) {
-            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 422);
         } catch (\Exception $e) {
             return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }

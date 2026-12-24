@@ -42,9 +42,16 @@ class TransactionPaiement extends Model
         return $this->belongsTo(Reservation::class, 'res_id', 'res_id');
     }
 
+    /** Part de la compagnie, envoyée au paiement. */
     public function reversement()
     {
-        return $this->hasOne(ReversementCompagnie::class, 'tp_id', 'tp_id');
+        return $this->hasOne(ReversementCompagnie::class, 'tp_id', 'tp_id')->where('rv_type', ReversementCompagnie::TYPE_PART);
+    }
+
+    /** Commission rendue à la compagnie (voyage annulé par elle). */
+    public function restitution()
+    {
+        return $this->hasOne(ReversementCompagnie::class, 'tp_id', 'tp_id')->where('rv_type', ReversementCompagnie::TYPE_COMMISSION);
     }
 
     public function typePaiement()

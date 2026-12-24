@@ -275,6 +275,13 @@ class RechercheService
             $query->where('voyage_type', $criteres['type_voyage']);
         }
 
+        // Filtre par catégorie (classique, premium, vip) : portée par le trajet
+        if (!empty($criteres['categorie'])) {
+            $query->whereHas('trajet', function($q) use ($criteres) {
+                $q->where('traj_categorie', $criteres['categorie']);
+            });
+        }
+
         // Filtre par nombre de places minimum
         if (isset($criteres['places_min'])) {
             $query->whereRaw('(places_disponibles - places_reservees) >= ?', [$criteres['places_min']]);

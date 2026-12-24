@@ -57,9 +57,9 @@ class CommissionVersementController extends Controller
                 'data'    => $this->commissions->formater($collecte->fresh(['initiePar', 'confirmePar'])),
             ]);
         } catch (\RuntimeException $e) {
-            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 422);
         } catch (\Throwable $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur : ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 }

@@ -39,7 +39,7 @@ class AuthentificationService
         }
 
         if (!$utilisateur->estActif()) {
-            throw new \Exception('Votre compte est désactivé. Veuillez contacter l\'administrateur.');
+            throw new \Exception('Votre compte est suspendu. Contactez le support FANDRIO (page « Aide » du site) pour le réactiver.');
         }
 
         $token = JWTAuth::fromUser($utilisateur);
@@ -54,8 +54,16 @@ class AuthentificationService
     {
         return DB::transaction(function () use ($inscriptionDTO) {
             // Vérifier si l'email ou le téléphone existe déjà
-            if ($this->utilisateurExiste($inscriptionDTO->email, $inscriptionDTO->telephone)) {
-                throw new \Exception('Un utilisateur avec cet email ou téléphone existe déjà');
+            // Doublon : on désigne le champ concerné pour que l'app le surligne
+            $doublons = [];
+            if (Utilisateur::where('util_email', $inscriptionDTO->email)->exists()) {
+                $doublons['email'] = ['Cette adresse e-mail a déjà un compte FANDRIO. Connectez-vous, ou utilisez une autre adresse.'];
+            }
+            if (Utilisateur::where('util_phone', $inscriptionDTO->telephone)->exists()) {
+                $doublons['telephone'] = ['Ce numéro a déjà un compte FANDRIO. Connectez-vous, ou utilisez un autre numéro.'];
+            }
+            if ($doublons) {
+                throw \Illuminate\Validation\ValidationException::withMessages($doublons);
             }
 
             // Créer le nouvel utilisateur

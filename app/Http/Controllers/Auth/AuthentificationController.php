@@ -60,7 +60,11 @@ class AuthentificationController extends Controller
                 'email' => 'required|email|max:150',
                 'telephone' => ['required', 'string', new TelephoneMalgache],
                 'motDePasse' => 'required|string|min:6',
-                'dateNaissance' => 'sometimes|date'
+                'dateNaissance' => 'required|date|before:today|after:-120 years',
+            ], [
+                'dateNaissance.required' => 'Choisissez votre date de naissance.',
+                'dateNaissance.before' => 'La date de naissance doit être passée.',
+                'dateNaissance.after' => 'Cette date de naissance n\'est pas possible. Choisissez-la à nouveau.',
             ]);
 
             $inscriptionDTO = InscriptionDTO::fromRequest($request->all());
@@ -71,7 +75,7 @@ class AuthentificationController extends Controller
         } catch (\Illuminate\Validation\ValidationException $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Données invalides',
+                'message' => collect($e->errors())->flatten()->first() ?: 'Certaines informations sont incorrectes.',
                 'erreurs' => $e->errors()
             ], 422);
 
@@ -325,7 +329,7 @@ class AuthentificationController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur lors de l\'upload de la photo: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }

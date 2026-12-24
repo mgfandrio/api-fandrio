@@ -26,18 +26,18 @@ class Controller extends BaseController
      */
     protected function messageErreur(Throwable $e): string
     {
-        if (in_array(get_class($e), [\Exception::class, \RuntimeException::class], true)
+        if (in_array(get_class($e), [\Exception::class, \RuntimeException::class, \InvalidArgumentException::class, \DomainException::class], true)
             || $e instanceof ValidationException
             || $e instanceof HttpExceptionInterface) {
             return $e->getMessage();
         }
 
         if ($e instanceof ModelNotFoundException) {
-            return 'Ressource introuvable.';
+            return 'Élément introuvable : il a peut-être été supprimé. Actualisez la page.';
         }
 
         Log::error($e->getMessage(), ['exception' => $e]);
 
-        return 'Une erreur interne est survenue. Veuillez réessayer.';
+        return 'Le serveur a rencontré un problème. Réessayez dans un instant ; si cela continue, contactez FANDRIO.';
     }
 }

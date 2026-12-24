@@ -286,6 +286,7 @@ class PasserelleService
                 ->first(['comp_paie_numero', 'comp_paie_titulaire', 'comp_paie_titulaire_operateur']);
             $rv = ReversementCompagnie::create([
                 'tp_id' => $t->tp_id,
+                'rv_type' => ReversementCompagnie::TYPE_PART,
                 'comp_id' => $t->comp_id,
                 'type_paie_id' => $t->type_paie_id,
                 'rv_numero' => (string) ($mode->comp_paie_numero ?? ''),
@@ -385,6 +386,49 @@ class PasserelleService
         return $rv->fresh();
     }
 
+    /**
+     * Voyage annulé par la compagnie : elle a remboursé tout le client, FANDRIO lui rend
+     * la commission gardée au paiement (sur son numéro du même opérateur).
+     * Idempotent : une seule restitution par paiement. Renvoie les restitutions créées.
+     * @return ReversementCompagnie[]
+     */
+    public function rendreCommission(Reservation $reservation): array
+    {
+        if (!$reservation->res_commission_prelevee) {
+            return [];
+        }
+        $creees = DB::transaction(function () use ($reservation) {
+            $liste = [];
+            $paiements = TransactionPaiement::where('res_id', $reservation->res_id)
+                ->where('tp_statut', TransactionPaiement::REUSSIE)->where('tp_commission', '>', 0)
+                ->lockForUpdate()->get();
+            foreach ($paiements as $t) {
+                if (ReversementCompagnie::where('tp_id', $t->tp_id)->where('rv_type', ReversementCompagnie::TYPE_COMMISSION)->exists()) {
+                    continue;
+                }
+                $mode = DB::table('fandrio_app.compagnie_paiements')->where('comp_id', $t->comp_id)->where('type_paie_id', $t->type_paie_id)
+                    ->first(['comp_paie_numero', 'comp_paie_titulaire', 'comp_paie_titulaire_operateur']);
+                $liste[] = ReversementCompagnie::create([
+                    'tp_id' => $t->tp_id,
+                    'rv_type' => ReversementCompagnie::TYPE_COMMISSION,
+                    'comp_id' => $t->comp_id,
+                    'type_paie_id' => $t->type_paie_id,
+                    'rv_numero' => (string) ($mode->comp_paie_numero ?? ''),
+                    'rv_titulaire' => $mode->comp_paie_titulaire_operateur ?? $mode->comp_paie_titulaire ?? null,
+                    'rv_montant' => $t->tp_commission,
+                    'rv_statut' => ReversementCompagnie::A_ENVOYER,
+                    'rv_prochaine_tentative' => now(),
+                ]);
+            }
+            return $liste;
+        });
+        foreach ($creees as $rv) {
+            Log::info('Passerelle : commission rendue à la compagnie', ['rv_id' => $rv->rv_id, 'res_id' => $reservation->res_id, 'montant' => (float) $rv->rv_montant]);
+            $this->envoyerReversement($rv);
+        }
+        return $creees;
+    }
+
     /** Relance manuelle par l'admin système (après correction du numéro, par exemple). */
     public function relancerReversement(ReversementCompagnie $rv): ReversementCompagnie
     {
@@ -474,6 +518,7 @@ class PasserelleService
     public function formaterTransaction(TransactionPaiement $t): array
     {
         $rv = $t->relationLoaded('reversement') ? $t->reversement : null;
+        $rc = $t->relationLoaded('restitution') ? $t->restitution : null;
         return [
             'reference' => $t->tp_reference,
             'res_id' => $t->res_id,
@@ -502,6 +547,16 @@ class PasserelleService
                 'reference_operateur' => $rv->rv_reference_operateur,
                 'message' => $rv->rv_message,
                 'envoye_le' => $rv->rv_envoye_le?->format('d/m/Y H:i'),
+            ] : null,
+            // Commission rendue à la compagnie (voyage annulé par elle)
+            'commission_rendue' => $rc ? [
+                'id' => $rc->rv_id,
+                'statut' => $rc->rv_statut,
+                'montant' => (float) $rc->rv_montant,
+                'numero' => $rc->rv_numero,
+                'tentatives' => $rc->rv_tentatives,
+                'reference_operateur' => $rc->rv_reference_operateur,
+                'envoye_le' => $rc->rv_envoye_le?->format('d/m/Y H:i'),
             ] : null,
         ];
     }

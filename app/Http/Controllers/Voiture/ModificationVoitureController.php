@@ -38,7 +38,7 @@ class ModificationVoitureController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur lors de la modification de la voiture: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }

@@ -98,7 +98,7 @@ class ReservationController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur lors de la récupération du dashboard: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -148,7 +148,7 @@ class ReservationController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur lors de la récupération de l\'historique: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -366,7 +366,7 @@ class ReservationController extends Controller
             }
 
             if (now()->greaterThan($reservation->date_limite_paiement)) {
-                return response()->json(['statut' => false, 'message' => 'Le délai de confirmation est dépassé.'], 400);
+                return response()->json(['statut' => false, 'message' => 'Le délai de 2 minutes est dépassé : vos sièges ont été libérés. Recommencez la réservation.'], 400);
             }
 
             $request->validate([
@@ -470,7 +470,7 @@ class ReservationController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur lors de la confirmation: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 400);
         }
     }
@@ -556,7 +556,7 @@ class ReservationController extends Controller
             ]);
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur lors de l’annulation: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 400);
         }
     }
@@ -632,7 +632,7 @@ class ReservationController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Annulation impossible : ' . $this->messageErreur($e),
+                'message' => $this->messageErreur($e),
             ], 400);
         }
     }
@@ -724,7 +724,7 @@ class ReservationController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur lors de la récupération de la facture: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 404);
         }
     }

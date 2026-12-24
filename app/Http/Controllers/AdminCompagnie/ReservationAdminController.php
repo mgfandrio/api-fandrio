@@ -150,7 +150,7 @@ class ReservationAdminController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -177,7 +177,7 @@ class ReservationAdminController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 400);
         }
     }
@@ -244,7 +244,7 @@ class ReservationAdminController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 400);
         }
     }
@@ -331,7 +331,7 @@ class ReservationAdminController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 400);
         }
     }
@@ -410,7 +410,7 @@ class ReservationAdminController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -569,7 +569,7 @@ class ReservationAdminController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -670,7 +670,7 @@ class ReservationAdminController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -843,7 +843,7 @@ class ReservationAdminController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur: ' . $this->messageErreur($e),
+                'message' => $this->messageErreur($e),
                 'validation' => 'erreur'
             ], 500);
         }
@@ -901,7 +901,7 @@ class ReservationAdminController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -1108,11 +1108,11 @@ class ReservationAdminController extends Controller
         } catch (\Illuminate\Validation\ValidationException $e) {
             throw $e;
         } catch (\RuntimeException $e) {
-            return response()->json(['statut' => false, 'message' => $e->getMessage()], 400);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 400);
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur lors de la vente : ' . $this->messageErreur($e),
+                'message' => $this->messageErreur($e),
             ], 500);
         }
     }
@@ -1276,7 +1276,7 @@ class ReservationAdminController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }
@@ -1330,7 +1330,7 @@ class ReservationAdminController extends Controller
         } catch (\Exception $e) {
             return response()->json([
                 'statut' => false,
-                'message' => 'Erreur: ' . $this->messageErreur($e)
+                'message' => $this->messageErreur($e)
             ], 500);
         }
     }

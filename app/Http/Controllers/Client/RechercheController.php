@@ -27,6 +27,7 @@ class RechercheController extends Controller
                 'date_debut' => 'nullable|date|after_or_equal:today',
                 'date_fin' => 'nullable|date|after_or_equal:date_debut',
                 'type_voyage' => 'nullable|integer|in:1,2',
+                'categorie' => 'nullable|string|in:classique,premium,vip',
                 'places_min' => 'nullable|integer|min:1|max:50',
                 'prix_max' => 'nullable|numeric|min:0',
                 'heure_depart_min' => 'nullable|date_format:H:i',

@@ -112,7 +112,7 @@ class CommissionController extends Controller
                 'data'   => ['taux_commission' => $this->tauxCommission * 100, 'mois' => $donnees],
             ]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -250,7 +250,7 @@ class CommissionController extends Controller
                 ]
             ]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -324,7 +324,7 @@ class CommissionController extends Controller
                 ]
             ]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -376,7 +376,7 @@ class CommissionController extends Controller
                 'data'   => ['compagnies' => $compagnies]
             ]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -415,7 +415,7 @@ class CommissionController extends Controller
                 ]
             ]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -457,7 +457,7 @@ class CommissionController extends Controller
         } catch (\Illuminate\Validation\ValidationException $e) {
             return response()->json(['statut' => false, 'message' => $e->getMessage(), 'errors' => $e->errors()], 422);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -470,7 +470,7 @@ class CommissionController extends Controller
         try {
             return response()->json(['statut' => true, 'data' => $this->commissions()->vueGlobale()]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -554,7 +554,7 @@ class CommissionController extends Controller
                 ]
             ]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -600,7 +600,7 @@ class CommissionController extends Controller
                 ]
             ]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -637,7 +637,7 @@ class CommissionController extends Controller
 
             return response()->json(['statut' => true, 'data' => $data]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -665,7 +665,7 @@ class CommissionController extends Controller
                 'data'    => $this->formaterCollecte($collecte->fresh()->load('compagnie')),
             ]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -686,9 +686,9 @@ class CommissionController extends Controller
                 'data'    => $this->formaterCollecte($collecte->fresh()->load('compagnie')),
             ]);
         } catch (\RuntimeException $e) {
-            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 422);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -738,7 +738,7 @@ class CommissionController extends Controller
                     : 'Relance envoyée à la compagnie.',
             ]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -759,7 +759,7 @@ class CommissionController extends Controller
                 'data'   => ['collectes' => $collectes, 'total' => $collectes->count()]
             ]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 
@@ -789,7 +789,7 @@ class CommissionController extends Controller
                 ]
             ]);
         } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => 'Erreur: ' . $this->messageErreur($e)], 500);
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
     }
 

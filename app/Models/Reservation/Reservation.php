@@ -51,6 +51,7 @@ class Reservation extends Model
         'res_remb_confirme_le',
         'res_remb_contestations',
         'res_remb_relance_le',
+        'res_commission_prelevee',
     ];
 
     /** Statuts (res_statut) */
@@ -155,6 +156,7 @@ class Reservation extends Model
         'res_remb_confirme_le' => 'datetime',
         'res_remb_contestations' => 'integer',
         'res_remb_relance_le' => 'datetime',
+        'res_commission_prelevee' => 'boolean',
     ];
 
     /**

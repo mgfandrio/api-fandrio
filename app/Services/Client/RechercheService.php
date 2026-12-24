@@ -301,8 +301,17 @@ class RechercheService
     /**
      *  Formate un voyage pour la recherche
      */
+    private ?\App\Services\Paiement\Passerelle\PasserelleService $passerelleService = null;
+
+    /** Passerelle de paiement (réglages lus une fois par requête). */
+    private function passerelle(): \App\Services\Paiement\Passerelle\PasserelleService
+    {
+        return $this->passerelleService ??= app(\App\Services\Paiement\Passerelle\PasserelleService::class);
+    }
+
     private function formaterVoyageRecherche(Voyage $voyage): array
     {
+        $passerelle = $this->passerelle();
         $trajet = $voyage->trajet;
         $compagnie = $trajet->compagnie;
         $voiture = $voyage->voiture;
@@ -335,13 +344,15 @@ class RechercheService
                 'nom' => $compagnie->comp_nom,
                 'logo' => $compagnie->comp_logo,
                 'note' => null, // À implémenter avec un système de notation
-                'modes_paiement' => $compagnie->modesPaiement->map(function($mode) {
+                'modes_paiement' => $compagnie->modesPaiement->map(function($mode) use ($compagnie, $passerelle) {
                     return [
                         'type_paie_id' => $mode->type_paie_id,
                         'nom_paie' => $mode->type_paie_nom,
                         'type_paie' => $mode->type_paie_type == 1 ? 'mobile_money' : 'cash',
                         'numero' => $mode->pivot->comp_paie_numero ?? null,
                         'titulaire' => $mode->pivot->comp_paie_titulaire ?? null,
+                        // true : paiement direct dans l'application (FANDRIO encaisse) ; false : référence du SMS
+                        'automatique' => $passerelle->estAutomatique((int) $compagnie->comp_id, (int) $mode->type_paie_id),
                     ];
                 }),
             ],
@@ -385,13 +396,15 @@ class RechercheService
         }
 
         // Modes de paiements acceptés par la compagnie
-        $formatted['compagnie']['modes_paiement'] = $compagnie->modesPaiement->map(function($mode) {
+        $passerelle = $this->passerelle();
+        $formatted['compagnie']['modes_paiement'] = $compagnie->modesPaiement->map(function($mode) use ($compagnie, $passerelle) {
             return [
                 'type_paie_id' => $mode->type_paie_id,
                 'nom_paie' => $mode->type_paie_nom,
                 'type_paie' => $mode->type_paie_type == 1 ? 'mobile_money' : 'cash',
                 'numero' => $mode->pivot->comp_paie_numero ?? null,
                 'titulaire' => $mode->pivot->comp_paie_titulaire ?? null,
+                'automatique' => $passerelle->estAutomatique((int) $compagnie->comp_id, (int) $mode->type_paie_id),
             ];
         });
 

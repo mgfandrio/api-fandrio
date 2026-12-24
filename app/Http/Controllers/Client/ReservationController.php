@@ -385,6 +385,9 @@ class ReservationController extends Controller
             if (!$moyenValide) {
                 return response()->json(['statut' => false, 'message' => 'Choisissez un des numéros de paiement de la compagnie.'], 422);
             }
+            if (app(\App\Services\Paiement\Passerelle\PasserelleService::class)->estAutomatique((int) $compId, (int) $request->type_paie_id)) {
+                return response()->json(['statut' => false, 'message' => 'Ce moyen de paiement se règle directement dans l’application : touchez « Payer ».', 'code' => 'paiement_automatique'], 422);
+            }
 
             // Sanitisation : supprimer tout caractère non alphanumérique (sauf tirets et points)
             $numeroPaiement = strtoupper(preg_replace('/[^a-zA-Z0-9.\-]/', '', $request->numero_paiement));

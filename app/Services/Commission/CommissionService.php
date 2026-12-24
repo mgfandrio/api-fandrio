@@ -94,7 +94,7 @@ class CommissionService
                     ->whereIn('r.res_statut', [2, 6])
                     ->where('r.res_canal', 1)
                     ->whereNull('r.coll_id')
-                    ->whereNotNull('r.res_commission');
+                    ->whereNotNull('r.res_commission')->where('r.res_commission_prelevee', false);
             })
             ->orderBy('v.voyage_date')->orderBy('v.voyage_heure_depart')->orderBy('v.voyage_id')
             ->get(['v.voyage_id', 'v.voyage_date']);
@@ -108,7 +108,7 @@ class CommissionService
 
         $commission = $voyages->isEmpty() ? 0.0 : (float) Reservation::whereIn('voyage_id', $voyages->pluck('voyage_id'))
             ->whereIn('res_statut', [2, 6])->where('res_canal', 1)
-            ->whereNull('coll_id')->whereNotNull('res_commission')
+            ->whereNull('coll_id')->whereNotNull('res_commission')->where('res_commission_prelevee', false)
             ->sum('res_commission');
 
         $premier = $voyages->first()?->voyage_date;
@@ -169,7 +169,7 @@ class CommissionService
 
         $billets = Reservation::whereIn('voyage_id', $ids)
             ->whereIn('res_statut', [2, 6])->where('res_canal', 1)
-            ->whereNull('coll_id')->whereNotNull('res_commission')
+            ->whereNull('coll_id')->whereNotNull('res_commission')->where('res_commission_prelevee', false)
             ->get(['res_id', 'montant_total', 'nb_voyageurs', 'res_commission']);
 
         $collecte = Collecte::create([
@@ -460,7 +460,7 @@ class CommissionService
             $parCompagnie[(int) $l->comp_id]['a_venir'] = round((float) $l->m * $taux, 2);
         }
         // Dû, tranche pas encore atteinte : commission figée, pas encore dans une tranche
-        foreach ($base()->whereNull('r.coll_id')->whereNotNull('r.res_commission')->selectRaw('t.comp_id, SUM(r.res_commission) AS m')->get() as $l) {
+        foreach ($base()->whereNull('r.coll_id')->whereNotNull('r.res_commission')->where('r.res_commission_prelevee', false)->selectRaw('t.comp_id, SUM(r.res_commission) AS m')->get() as $l) {
             $parCompagnie[(int) $l->comp_id] ??= $vide;
             $parCompagnie[(int) $l->comp_id]['non_reclame'] = round((float) $l->m, 2);
         }
@@ -479,6 +479,15 @@ class CommissionService
             };
             $parCompagnie[$id][$cle] = round($parCompagnie[$id][$cle] + (float) $c->m, 2);
             $parCompagnie[$id]['en_retard'] = round($parCompagnie[$id]['en_retard'] + (float) $c->retard, 2);
+        }
+
+        // Commission gardée au moment du paiement (passerelle) : déjà dans le portefeuille FANDRIO
+        $preleve = DB::table('fandrio_app.transactions_paiement')->where('tp_statut', 'reussie')
+            ->groupBy('comp_id')->selectRaw('comp_id, SUM(tp_commission) AS m')->get();
+        foreach ($preleve as $l) {
+            $id = (int) $l->comp_id;
+            $parCompagnie[$id] ??= $vide;
+            $parCompagnie[$id]['encaisse'] = round($parCompagnie[$id]['encaisse'] + (float) $l->m, 2);
         }
 
         $infos = Compagnie::whereIn('comp_id', array_keys($parCompagnie))

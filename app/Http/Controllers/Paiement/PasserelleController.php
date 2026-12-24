@@ -1,0 +1,279 @@
+<?php
+
+namespace App\Http\Controllers\Paiement;
+
+use App\Http\Controllers\Controller;
+use App\Models\Paiements\PasserellePaiement;
+use App\Models\Paiements\ReversementCompagnie;
+use App\Models\Paiements\TransactionPaiement;
+use App\Models\Reservation\Reservation;
+use App\Rules\TelephoneMalgache;
+use App\Services\Paiement\Passerelle\PasserelleService;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Auth;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
+
+/**
+ * Passerelle de paiement mobile money :
+ *  - client : payer directement dans l'application, suivre son paiement ;
+ *  - admin système : réglage de chaque opérateur, transactions, reversements ;
+ *  - admin compagnie : vérifier ses numéros, relevé de ses reversements ;
+ *  - opérateurs : notifications (webhook).
+ */
+class PasserelleController extends Controller
+{
+    public function __construct(private PasserelleService $passerelle)
+    {
+    }
+
+    // ---------------- Client ----------------
+
+    /**
+     * POST /api/client/reservation/{id}/payer-mobile  { type_paie_id, numero, part_payee? }
+     * Envoie la demande de paiement au téléphone du client.
+     */
+    public function payer(Request $request, int $id): JsonResponse
+    {
+        $donnees = $request->validate([
+            'type_paie_id' => 'required|integer',
+            'numero' => ['required', 'string', new TelephoneMalgache],
+            'part_payee' => 'sometimes|integer|in:50,100',
+        ], [], ['numero' => 'numéro qui paie']);
+
+        try {
+            $reservation = Reservation::where('util_id', Auth::id())->findOrFail($id);
+            $transaction = $this->passerelle->initierPaiement(
+                $reservation,
+                (int) $donnees['type_paie_id'],
+                TelephoneMalgache::nettoyer($donnees['numero']),
+                (int) ($donnees['part_payee'] ?? $reservation->res_part_payee ?? 100)
+            );
+            return response()->json([
+                'statut' => true,
+                'message' => $transaction->tp_statut === TransactionPaiement::ECHOUEE
+                    ? ($transaction->tp_message ?: 'Le paiement n’a pas pu être lancé.')
+                    : 'Validez le paiement sur votre téléphone avec votre code secret.',
+                'data' => $this->pourClient($transaction),
+            ]);
+        } catch (\RuntimeException $e) {
+            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+        } catch (\Throwable $e) {
+            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 400);
+        }
+    }
+
+    /** GET /api/client/paiements/{reference} : état du paiement (l'application le demande pendant la validation). */
+    public function etat(string $reference): JsonResponse
+    {
+        $transaction = TransactionPaiement::where('tp_reference', $reference)->where('util_id', Auth::id())->first();
+        if (!$transaction) {
+            return response()->json(['statut' => false, 'message' => 'Paiement introuvable.'], 404);
+        }
+        return response()->json(['statut' => true, 'data' => $this->pourClient($this->passerelle->actualiser($transaction))]);
+    }
+
+    private function pourClient(TransactionPaiement $t): array
+    {
+        return [
+            'reference' => $t->tp_reference,
+            'res_id' => $t->res_id,
+            'statut' => $t->tp_statut,
+            'statut_label' => match ($t->tp_statut) {
+                TransactionPaiement::EN_ATTENTE => 'Validez sur votre téléphone',
+                TransactionPaiement::REUSSIE => 'Paiement reçu',
+                TransactionPaiement::ECHOUEE => 'Paiement refusé',
+                TransactionPaiement::EXPIREE => 'Temps dépassé',
+                default => 'À rembourser',
+            },
+            'montant' => (float) $t->tp_montant,
+            'message' => $t->tp_message,
+            'expire_le' => $t->tp_expire_le?->toIso8601String(),
+        ];
+    }
+
+    // ---------------- Admin système ----------------
+
+    /** GET /api/admin/passerelles : réglage de chaque opérateur. */
+    public function reglages(): JsonResponse
+    {
+        $liste = PasserellePaiement::with('typePaiement')->orderBy('type_paie_id')->get()->map(function (PasserellePaiement $p) {
+            $api = $this->passerelle->piloteApi((int) $p->type_paie_id);
+            return [
+                'type_paie_id' => $p->type_paie_id,
+                'operateur' => $p->typePaiement?->type_paie_nom,
+                'pilote' => $p->pp_pilote,
+                'environnement' => $p->pp_environnement,
+                'actif' => $p->pp_actif,
+                'marchand_numero' => $p->pp_marchand_numero,
+                'marchand_nom' => $p->pp_marchand_nom,
+                'delai_minutes' => $p->pp_delai_minutes,
+                // L'API réelle est-elle prête (identifiants dans le .env et appels écrits) ?
+                'api_prete' => (bool) $api?->estPret(),
+                'automatique' => $p->estAutomatique(),
+            ];
+        });
+        return response()->json(['statut' => true, 'data' => ['passerelles' => $liste]]);
+    }
+
+    /** PUT /api/admin/passerelles/{typePaieId}  { pilote, environnement?, actif, marchand_numero?, marchand_nom?, delai_minutes? } */
+    public function modifierReglage(Request $request, int $typePaieId): JsonResponse
+    {
+        $d = $request->validate([
+            'pilote' => 'required|in:manuel,simulation,api',
+            'environnement' => 'sometimes|in:test,reel',
+            'actif' => 'required|boolean',
+            'marchand_numero' => ['nullable', 'string', new TelephoneMalgache],
+            'marchand_nom' => 'nullable|string|max:100',
+            'delai_minutes' => 'sometimes|integer|min:1|max:30',
+        ]);
+        $p = PasserellePaiement::where('type_paie_id', $typePaieId)->firstOrFail();
+
+        if ($d['pilote'] === PasserellePaiement::API && $d['actif']) {
+            if (!$this->passerelle->piloteApi($typePaieId)?->estPret()) {
+                return response()->json(['statut' => false, 'message' => 'L’API de cet opérateur n’est pas encore branchée : utilisez la simulation en attendant.'], 422);
+            }
+            if (!filled($d['marchand_numero'] ?? $p->pp_marchand_numero)) {
+                return response()->json(['statut' => false, 'message' => 'Indiquez le numéro du compte marchand FANDRIO chez cet opérateur.'], 422);
+            }
+        }
+        if (($d['environnement'] ?? $p->pp_environnement) === 'reel' && $d['pilote'] !== PasserellePaiement::API) {
+            return response()->json(['statut' => false, 'message' => 'Le mode « argent réel » n’existe qu’avec l’API de l’opérateur.'], 422);
+        }
+
+        $p->update([
+            'pp_pilote' => $d['pilote'],
+            'pp_environnement' => $d['environnement'] ?? $p->pp_environnement,
+            'pp_actif' => $d['actif'],
+            'pp_marchand_numero' => array_key_exists('marchand_numero', $d) ? ($d['marchand_numero'] ? TelephoneMalgache::nettoyer($d['marchand_numero']) : null) : $p->pp_marchand_numero,
+            'pp_marchand_nom' => array_key_exists('marchand_nom', $d) ? $d['marchand_nom'] : $p->pp_marchand_nom,
+            'pp_delai_minutes' => $d['delai_minutes'] ?? $p->pp_delai_minutes,
+            'pp_modifie_par' => Auth::id(),
+        ]);
+        $this->passerelle->oublierReglages();
+        Log::info('Passerelle : réglage modifié', ['type_paie_id' => $typePaieId, 'pilote' => $d['pilote'], 'actif' => $d['actif'], 'par' => Auth::id()]);
+
+        return response()->json(['statut' => true, 'message' => 'Réglage enregistré.']);
+    }
+
+    /** GET /api/admin/transactions-paiement?statut=&comp_id=&per_page= */
+    public function transactions(Request $request): JsonResponse
+    {
+        $q = TransactionPaiement::with(['typePaiement', 'reversement'])->orderByDesc('tp_id');
+        if ($request->filled('statut')) {
+            $q->where('tp_statut', $request->statut);
+        }
+        if ($request->filled('comp_id')) {
+            $q->where('comp_id', (int) $request->comp_id);
+        }
+        $page = $q->paginate(min((int) $request->get('per_page', 30), 100));
+        $totaux = TransactionPaiement::where('tp_statut', TransactionPaiement::REUSSIE)
+            ->selectRaw('COUNT(*) AS n, COALESCE(SUM(tp_montant),0) AS encaisse, COALESCE(SUM(tp_commission),0) AS commission')->first();
+
+        return response()->json(['statut' => true, 'data' => [
+            'transactions' => $page->getCollection()->map(fn($t) => $this->passerelle->formaterTransaction($t)),
+            'totaux' => ['nombre' => (int) $totaux->n, 'encaisse' => (float) $totaux->encaisse, 'commission' => (float) $totaux->commission],
+            'pagination' => ['total' => $page->total(), 'current_page' => $page->currentPage(), 'last_page' => $page->lastPage()],
+        ]]);
+    }
+
+    /** GET /api/admin/reversements?statut= */
+    public function reversements(Request $request): JsonResponse
+    {
+        $q = ReversementCompagnie::query()->orderByDesc('rv_id');
+        if ($request->filled('statut')) {
+            $q->where('rv_statut', $request->statut);
+        }
+        $page = $q->paginate(min((int) $request->get('per_page', 30), 100));
+        $noms = DB::table('fandrio_app.compagnies')->whereIn('comp_id', $page->getCollection()->pluck('comp_id'))->pluck('comp_nom', 'comp_id');
+        return response()->json(['statut' => true, 'data' => [
+            'reversements' => $page->getCollection()->map(fn(ReversementCompagnie $r) => $this->formaterReversement($r) + ['compagnie' => $noms[$r->comp_id] ?? null]),
+            'a_traiter' => ReversementCompagnie::where('rv_statut', ReversementCompagnie::BLOQUE)->count(),
+            'pagination' => ['total' => $page->total(), 'current_page' => $page->currentPage(), 'last_page' => $page->lastPage()],
+        ]]);
+    }
+
+    /** POST /api/admin/reversements/{id}/relancer */
+    public function relancer(int $id): JsonResponse
+    {
+        try {
+            $rv = $this->passerelle->relancerReversement(ReversementCompagnie::findOrFail($id));
+            return response()->json([
+                'statut' => $rv->rv_statut === ReversementCompagnie::ENVOYE,
+                'message' => $rv->rv_statut === ReversementCompagnie::ENVOYE ? 'Reversement envoyé.' : ('Échec : ' . ($rv->rv_message ?: 'nouvel essai prévu.')),
+                'data' => $this->formaterReversement($rv),
+            ]);
+        } catch (\RuntimeException $e) {
+            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+        }
+    }
+
+    // ---------------- Admin compagnie ----------------
+
+    /** POST /api/adminCompagnie/modes-paiement/{typePaieId}/verifier : confirme le numéro de reversement. */
+    public function verifierNumero(int $typePaieId): JsonResponse
+    {
+        try {
+            $r = $this->passerelle->verifierNumero((int) Auth::user()->comp_id, $typePaieId, (int) Auth::id());
+            return response()->json(['statut' => true, 'message' => 'Numéro confirmé : ' . $r['numero'] . ($r['titulaire'] ? ' (' . $r['titulaire'] . ')' : '') . '.', 'data' => $r]);
+        } catch (\RuntimeException $e) {
+            return response()->json(['statut' => false, 'message' => $e->getMessage()], 422);
+        }
+    }
+
+    /** GET /api/adminCompagnie/reversements : ce que FANDRIO a encaissé, gardé et envoyé à la compagnie. */
+    public function releveCompagnie(Request $request): JsonResponse
+    {
+        $compId = (int) Auth::user()->comp_id;
+        $page = TransactionPaiement::with(['typePaiement', 'reversement'])
+            ->where('comp_id', $compId)->whereIn('tp_statut', [TransactionPaiement::REUSSIE])
+            ->orderByDesc('tp_id')->paginate(min((int) $request->get('per_page', 30), 100));
+        $tot = TransactionPaiement::where('comp_id', $compId)->where('tp_statut', TransactionPaiement::REUSSIE)
+            ->selectRaw('COALESCE(SUM(tp_montant),0) AS encaisse, COALESCE(SUM(tp_commission),0) AS commission, COALESCE(SUM(tp_montant_compagnie),0) AS du')->first();
+        $recu = (float) ReversementCompagnie::where('comp_id', $compId)->where('rv_statut', ReversementCompagnie::ENVOYE)->sum('rv_montant');
+
+        return response()->json(['statut' => true, 'data' => [
+            'totaux' => ['encaisse' => (float) $tot->encaisse, 'commission' => (float) $tot->commission, 'du' => (float) $tot->du, 'recu' => $recu, 'en_cours' => round((float) $tot->du - $recu, 2)],
+            'ventes' => $page->getCollection()->map(fn($t) => $this->passerelle->formaterTransaction($t)),
+            'pagination' => ['total' => $page->total(), 'current_page' => $page->currentPage(), 'last_page' => $page->lastPage()],
+        ]]);
+    }
+
+    private function formaterReversement(ReversementCompagnie $r): array
+    {
+        return [
+            'id' => $r->rv_id,
+            'comp_id' => $r->comp_id,
+            'type_paie_id' => $r->type_paie_id,
+            'numero' => $r->rv_numero,
+            'titulaire' => $r->rv_titulaire,
+            'montant' => (float) $r->rv_montant,
+            'statut' => $r->rv_statut,
+            'tentatives' => $r->rv_tentatives,
+            'prochaine_tentative' => $r->rv_prochaine_tentative?->format('d/m/Y H:i'),
+            'reference_operateur' => $r->rv_reference_operateur,
+            'message' => $r->rv_message,
+            'envoye_le' => $r->rv_envoye_le?->format('d/m/Y H:i'),
+            'cree_le' => $r->created_at?->format('d/m/Y H:i'),
+        ];
+    }
+
+    // ---------------- Opérateurs (webhook) ----------------
+
+    /**
+     * POST /api/paiements/notification/{operateur}  (mvola | orange | airtel)
+     * Hors clé API et hors connexion : c'est la signature, vérifiée par le pilote, qui fait foi.
+     */
+    public function notification(Request $request, string $operateur): JsonResponse
+    {
+        $pilote = $this->passerelle->piloteParCle($operateur);
+        $lu = $pilote?->lireNotification($request);
+        if (!$lu) {
+            Log::warning('Passerelle : notification refusée', ['operateur' => $operateur, 'ip' => $request->ip()]);
+            return response()->json(['statut' => false], 400);
+        }
+        $this->passerelle->traiterNotification((string) $lu['reference'], $lu['resultat']);
+        return response()->json(['statut' => true]);
+    }
+}

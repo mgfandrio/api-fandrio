@@ -28,6 +28,9 @@ class Kernel extends ConsoleKernel
         // Paiements clients pas encore vérifiés par la compagnie : relance à 5 min, 10 min, puis toutes les 15 min
         $schedule->command('paiements:relancer-verifications')->everyMinute()->withoutOverlapping()->onOneServer();
 
+        // Passerelle mobile money : état des paiements en attente, reversements aux compagnies
+        $schedule->command('paiements:suivre-passerelle')->everyMinute()->withoutOverlapping()->onOneServer();
+
         // Remboursements (voyage annulé par la compagnie) : à faire (compagnie), à confirmer (client) — 09:00
         $schedule->command('remboursements:relancer')->dailyAt('09:00')->onOneServer();
 

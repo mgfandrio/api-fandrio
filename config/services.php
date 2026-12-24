@@ -31,4 +31,27 @@ return [
         'region' => env('AWS_DEFAULT_REGION', 'us-east-1'),
     ],
 
+    // Passerelle de paiement mobile money (API des opérateurs, à renseigner à la signature des contrats).
+    // Les clés restent dans le .env du serveur ; le choix manuel / simulation / API se fait dans l'admin système.
+    'passerelles' => [
+        'mvola' => [
+            'url' => env('PASSERELLE_MVOLA_URL'),
+            'cle_client' => env('PASSERELLE_MVOLA_CLE'),
+            'secret_client' => env('PASSERELLE_MVOLA_SECRET'),
+            'secret_notification' => env('PASSERELLE_MVOLA_SECRET_NOTIFICATION'),
+        ],
+        'orange' => [
+            'url' => env('PASSERELLE_ORANGE_URL'),
+            'cle_client' => env('PASSERELLE_ORANGE_CLE'),
+            'secret_client' => env('PASSERELLE_ORANGE_SECRET'),
+            'secret_notification' => env('PASSERELLE_ORANGE_SECRET_NOTIFICATION'),
+        ],
+        'airtel' => [
+            'url' => env('PASSERELLE_AIRTEL_URL'),
+            'cle_client' => env('PASSERELLE_AIRTEL_CLE'),
+            'secret_client' => env('PASSERELLE_AIRTEL_SECRET'),
+            'secret_notification' => env('PASSERELLE_AIRTEL_SECRET_NOTIFICATION'),
+        ],
+    ],
+
 ];

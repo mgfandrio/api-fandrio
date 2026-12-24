@@ -34,9 +34,14 @@ use App\Http\Controllers\AdminCompagnie\EquipeController;
 use App\Http\Controllers\AdminCompagnie\VersementController;
 use App\Http\Controllers\AdminCompagnie\CommissionVersementController;
 use App\Http\Controllers\AdminCompagnie\PaiementVerificationController;
+use App\Http\Controllers\Paiement\PasserelleController;
 use App\Http\Controllers\Admin\DemandePartenaireController;
 use App\Http\Controllers\Notification\NotificationController;
 use Illuminate\Support\Facades\Route;
+
+// Notifications des opérateurs mobile money (serveur à serveur, hors clé API : signature vérifiée par le pilote)
+Route::post('/paiements/notification/{operateur}', [PasserelleController::class, 'notification'])
+    ->whereIn('operateur', ['mvola', 'orange', 'airtel'])->middleware('throttle:120,1');
 
 // Routes publiques (nécessitent seulement la clé API)
 Route::middleware(['api.key'])->group(function () {
@@ -148,10 +153,15 @@ Route::middleware(['api.key', 'auth:api', 'compte'])->group(function () {
         Route::get('/dashboard', [\App\Http\Controllers\Client\ReservationController::class, 'dashboard']);
         Route::post('/', [\App\Http\Controllers\Client\ReservationController::class, 'store']);
         Route::post('/{id}/confirm', [\App\Http\Controllers\Client\ReservationController::class, 'confirm']);
+        // Paiement direct dans l'application (passerelle FANDRIO) quand l'opérateur est activé
+        Route::post('/{id}/payer-mobile', [PasserelleController::class, 'payer'])->middleware('throttle:10,1');
         Route::post('/{id}/cancel', [\App\Http\Controllers\Client\ReservationController::class, 'cancel']);
         Route::post('/{id}/annuler-billet', [\App\Http\Controllers\Client\ReservationController::class, 'annulerBillet']);
         Route::get('/{id}/invoice', [\App\Http\Controllers\Client\ReservationController::class, 'getInvoice']);
     });
+
+    // État d'un paiement mobile money (passerelle)
+    Route::get('/client/paiements/{reference}', [PasserelleController::class, 'etat'])->middleware('throttle:60,1');
 
     // Suivi des remboursements côté client (voyage annulé par la compagnie)
     Route::prefix('client/remboursements')->group(function () {
@@ -204,6 +214,13 @@ Route::middleware(['api.key', 'auth:api', 'compte', 'role:3'])->prefix('admin')-
         Route::delete('/supprimerProvince/{id}', [ProvinceController::class, 'destroy']);
         Route::delete('/supprimerPlusieursProvince', [ProvinceController::class, 'destroyMultiple']);
     });
+
+    // Passerelle de paiement mobile money : réglage par opérateur, transactions, reversements
+    Route::get('/passerelles', [PasserelleController::class, 'reglages']);
+    Route::put('/passerelles/{typePaieId}', [PasserelleController::class, 'modifierReglage'])->whereNumber('typePaieId');
+    Route::get('/transactions-paiement', [PasserelleController::class, 'transactions']);
+    Route::get('/reversements', [PasserelleController::class, 'reversements']);
+    Route::post('/reversements/{id}/relancer', [PasserelleController::class, 'relancer'])->whereNumber('id');
 
     // Comptes mobile money de FANDRIO (réception des commissions)
     Route::get('/comptes-fandrio', [CommissionController::class, 'comptesFandrio']);
@@ -342,6 +359,10 @@ Route::middleware(['api.key', 'auth:api', 'compte', 'role:2'])->prefix('adminCom
         Route::get('/restes-a-payer', [PaiementVerificationController::class, 'restes']);
         Route::post('/{resId}/regler-reste', [PaiementVerificationController::class, 'reglerReste']);
     });
+
+    // Passerelle : vérifier ses numéros de reversement, relevé des reversements reçus de FANDRIO
+    Route::post('/modes-paiement/{typePaieId}/verifier', [PasserelleController::class, 'verifierNumero'])->whereNumber('typePaieId');
+    Route::get('/reversements', [PasserelleController::class, 'releveCompagnie']);
 
     // Paiements envoyés par les clients, à vérifier avec le SMS reçu
     Route::prefix('paiements')->group(function () {

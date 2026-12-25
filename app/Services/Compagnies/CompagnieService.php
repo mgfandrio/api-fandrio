@@ -43,7 +43,6 @@ class CompagnieService
                 'comp_adresse' => $compagnieDTO->compAdresse,
                 'comp_localisation' => $compagnieDTO->compLocalisation,
                 'comp_statut' => 1, // Actif par défaut
-                'comm_seuil_voyages' => $compagnieDTO->commSeuilVoyages ?? 5,
             ]);
 
             // Créer l'administrateur de la compagnie
@@ -268,19 +267,7 @@ class CompagnieService
                 'comp_localisation' => $compagnieDTO->compLocalisation,
             ];
 
-            // Versement de la commission (admin système) : tracé dans le journal si modifié
-            $changementsVersement = [];
-            if ($compagnieDTO->commSeuilVoyages && $compagnieDTO->commSeuilVoyages !== (int) $compagnie->comm_seuil_voyages) {
-                $updateData['comm_seuil_voyages'] = $compagnieDTO->commSeuilVoyages;
-                $changementsVersement[] = "versement tous les {$compagnieDTO->commSeuilVoyages} voyages (avant : {$compagnie->comm_seuil_voyages})";
-            }
-
             $compagnie->update($updateData);
-            if ($changementsVersement) {
-                app(\App\Services\Commission\CommissionService::class)->journaliser(
-                    $compagnie->comp_id, 'parametres', 'Paramètres modifiés : ' . implode(', ', $changementsVersement) . '.',
-                    null, auth()->id(), \App\Models\Commissions\CollecteJournal::ACTEUR_ADMIN);
-            }
 
             // Mettre à jour les provinces desservies
             if (isset($compagnieDTO->provincesDesservies)) {
@@ -576,8 +563,6 @@ class CompagnieService
             'adresse' => $compagnie->comp_adresse,
             'statut' => $compagnie->comp_statut,
             'logo' => $compagnie->comp_logo,
-            'seuil_voyages' => (int) ($compagnie->comm_seuil_voyages ?? 5),
-            'commission_active' => $compagnie->comm_actif ?? true,
             'mode_vip' => (bool) $compagnie->comp_mode_vip,
             'mode_premium' => (bool) $compagnie->comp_mode_premium,
             'localisation' => $compagnie->localisation ? [

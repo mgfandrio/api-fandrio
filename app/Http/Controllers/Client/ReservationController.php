@@ -19,7 +19,6 @@ use Illuminate\Support\Facades\DB;
 use SimpleSoftwareIO\QrCode\Facades\QrCode;
 use App\Services\Notification\NotificationService;
 use App\Services\Reservation\ReservationExpireeService;
-use App\Services\Reservation\PaiementReservationService;
 
 use Illuminate\Support\Facades\Log;
 
@@ -42,7 +41,7 @@ class ReservationController extends Controller
             // Statuts : 1 en attente, 2 confirmée, 4 annulée, 5 abandonnée (ignorée),
             // 6 annulée par le client (non remboursée).
             $parStatut = Reservation::where('util_id', $utilisateur->util_id)
-                ->whereIn('res_statut', [1, 2, 3, 4, 6, 7])
+                ->whereIn('res_statut', [1, 2, 4, 6])
                 ->selectRaw('res_statut, COUNT(*) AS n')
                 ->groupBy('res_statut')
                 ->pluck('n', 'res_statut');
@@ -52,10 +51,9 @@ class ReservationController extends Controller
             //  - reservations_confirmees : payées, en attente d'embarquement
             //  - reservations_annulees   : annulées par le client ou la compagnie
             $stats = [
-                'total_reservations'      => $n(2) + $n(3) + $n(4) + $n(6) + $n(7),
+                'total_reservations'      => $n(2) + $n(4) + $n(6),
                 'reservations_confirmees' => $n(2),
-                'paiements_a_verifier'    => $n(3),
-                'reservations_annulees'   => $n(4) + $n(6) + $n(7),
+                'reservations_annulees'   => $n(4) + $n(6),
                 // Alias rétrocompatibilité (à retirer une fois le frontend migré)
                 'voyages_en_cours'        => $n(2),
                 'voyages_annules'         => $n(4) + $n(6),
@@ -64,7 +62,7 @@ class ReservationController extends Controller
             // Seules les 2 dernières réservations sont chargées avec leur voyage
             $reservations = Reservation::with(['voyage.trajet.provinceDepart', 'voyage.trajet.provinceArrivee'])
                 ->where('util_id', $utilisateur->util_id)
-                ->whereIn('res_statut', [1, 2, 3, 4, 6, 7])
+                ->whereIn('res_statut', [1, 2, 4, 6])
                 ->orderBy('created_at', 'desc')
                 ->limit(2)
                 ->get();
@@ -80,7 +78,7 @@ class ReservationController extends Controller
                     'heure' => $res->voyage ? $res->voyage->voyage_heure_depart : 'N/A',
                     'date_reservation' => $res->created_at ? $res->created_at->format('d/m/Y H:i') : 'N/A',
                     'montant' => $res->montant_total,
-                    // res_statut : 1 en attente, 2 confirmée, 3 paiement à vérifier, 4 annulée, 6 annulée par vous, 7 paiement refusé
+                    // res_statut : 1 en attente, 2 confirmée, 4 annulée, 6 annulée par vous
                     'statut' => $res->res_statut,
                     'nb_voyageurs' => $res->nb_voyageurs,
                 ] + $this->resumePaiement($res);
@@ -113,7 +111,7 @@ class ReservationController extends Controller
             $utilisateur = Auth::user();
             $reservations = Reservation::with(['voyage.trajet.provinceDepart', 'voyage.trajet.provinceArrivee'])
                 ->where('util_id', $utilisateur->util_id)
-                ->whereIn('res_statut', [1, 2, 3, 4, 6, 7]) // 5 (abandonnée) exclue
+                ->whereIn('res_statut', [1, 2, 4, 6]) // 5 (abandonnée) exclue
                 ->orderBy('created_at', 'desc')
                 ->paginate(15);
 
@@ -225,8 +223,7 @@ class ReservationController extends Controller
                 if ((int) $voyage->voyage_statut !== 1
                     || !$voyage->voyage_is_active
                     || !$compagnie
-                    || (int) $compagnie->comp_statut !== 1
-                    || $compagnie->comp_suspendu_commission) {
+                    || (int) $compagnie->comp_statut !== 1) {
                     throw new \Exception('Ce voyage n\'est plus ouvert aux réservations.');
                 }
                 if (!$voyage->estOuvertEnLigne()) {
@@ -349,134 +346,6 @@ class ReservationController extends Controller
         }
     }
 
-    /**
-     * Le client a payé et envoie sa référence (Étape 5) : la réservation passe
-     * « paiement à vérifier » (sièges gardés) et la compagnie est alertée.
-     * Le client n'attend pas : il sera notifié de la confirmation (ou du refus).
-     * POST /api/client/reservation/{id}/confirm  { type_paie_id, numero_paiement, part_payee? }
-     */
-    public function confirm(Request $request, int $id): JsonResponse
-    {
-        try {
-            // Seul le propriétaire peut confirmer sa réservation
-            $reservation = Reservation::where('util_id', Auth::id())->findOrFail($id);
-
-            if ($reservation->res_statut != 1) {
-                return response()->json(['statut' => false, 'message' => 'Cette réservation ne peut plus être confirmée.'], 400);
-            }
-
-            if (now()->greaterThan($reservation->date_limite_paiement)) {
-                return response()->json(['statut' => false, 'message' => 'Le délai de 2 minutes est dépassé : vos sièges ont été libérés. Recommencez la réservation.'], 400);
-            }
-
-            $request->validate([
-                'type_paie_id' => 'required|integer|exists:types_paiement,type_paie_id',
-                'numero_paiement' => 'required|string|min:5|max:50',
-                'part_payee' => 'sometimes|integer|in:50,100',
-            ]);
-
-            // Le moyen choisi doit être un compte mobile money actif de la compagnie
-            $compId = $reservation->voyage->trajet->comp_id;
-            $moyenValide = DB::table('fandrio_app.compagnie_paiements as cp')
-                ->join('fandrio_app.types_paiement as tp', 'tp.type_paie_id', '=', 'cp.type_paie_id')
-                ->where('cp.comp_id', $compId)
-                ->where('cp.type_paie_id', (int) $request->type_paie_id)
-                ->where('cp.comp_paie_statut', 1)
-                ->where('tp.type_paie_type', 1) // mobile money seulement : plus d'espèces dans l'application
-                ->exists();
-            if (!$moyenValide) {
-                return response()->json(['statut' => false, 'message' => 'Choisissez un opérateur mobile money proposé par la compagnie.'], 422);
-            }
-            if (app(\App\Services\Paiement\Passerelle\PasserelleService::class)->estAutomatique((int) $compId, (int) $request->type_paie_id)) {
-                return response()->json(['statut' => false, 'message' => 'Ce moyen de paiement se règle directement dans l’application : touchez « Payer ».', 'code' => 'paiement_automatique'], 422);
-            }
-
-            // Sanitisation : supprimer tout caractère non alphanumérique (sauf tirets et points)
-            $numeroPaiement = strtoupper(preg_replace('/[^a-zA-Z0-9.\-]/', '', $request->numero_paiement));
-
-            if (strlen($numeroPaiement) < 5) {
-                return response()->json([
-                    'statut' => false,
-                    'message' => 'Le numéro de référence est trop court (minimum 5 caractères).'
-                ], 422);
-            }
-
-            // Une référence ne sert qu'une fois (billets confirmés ou en vérification)
-            $existe = Reservation::where('numero_paiement', $numeroPaiement)
-                ->whereIn('res_statut', [Reservation::CONFIRMEE, Reservation::PAIEMENT_A_VERIFIER])
-                ->where('res_id', '!=', $reservation->res_id)
-                ->exists();
-
-            if ($existe) {
-                return response()->json([
-                    'statut' => false,
-                    'message' => 'Ce numéro de référence a déjà été utilisé pour une autre réservation.'
-                ], 422);
-            }
-
-            DB::transaction(function() use ($reservation, $request, $numeroPaiement) {
-                // Re-vérifier sous verrou : la tâche de libération des réservations
-                // expirées a pu passer entre les contrôles ci-dessus et maintenant.
-                $verrouillee = Reservation::where('res_id', $reservation->res_id)
-                    ->lockForUpdate()
-                    ->first();
-
-                if (!$verrouillee
-                    || $verrouillee->res_statut != 1
-                    || ($verrouillee->date_limite_paiement && now()->greaterThan($verrouillee->date_limite_paiement))) {
-                    throw new \Exception('Le délai de confirmation est dépassé.');
-                }
-
-                $reservation->update([
-                    'res_statut' => Reservation::PAIEMENT_A_VERIFIER,
-                    'type_paie_id' => $request->type_paie_id,
-                    'numero_paiement' => $numeroPaiement,
-                    'res_part_payee' => (int) $request->input('part_payee', $verrouillee->res_part_payee ?: 100),
-                    'res_paiement_soumis_le' => now(),
-                    'date_limite_paiement' => null, // plus d'expiration : la compagnie vérifie
-                ]);
-
-                // Sièges gardés pendant la vérification (non sélectionnables par les autres)
-                SiegeReserve::where('res_id', $reservation->res_id)->update(['siege_statut' => 1, 'expire_lock' => null]);
-            });
-
-            $service = app(PaiementReservationService::class);
-            $service->diffuser($reservation, SiegeReserve::where('res_id', $reservation->res_id)->pluck('siege_numero')->all(), 'reserve');
-
-            // Alerter tout de suite les admins de la compagnie (notification rouge)
-            try {
-                [$voyageInfo, $clientNom] = $service->infos($reservation);
-                $montant = Reservation::montantAPayer((float) $reservation->montant_total, (int) $reservation->res_part_payee);
-                $operateur = \App\Models\Paiements\TypePaiement::where('type_paie_id', $reservation->type_paie_id)->value('type_paie_nom');
-                $places = (int) $reservation->nb_voyageurs > 1 ? "{$reservation->nb_voyageurs} places" : '1 place';
-                NotificationService::notifierAdminsCompagnie(
-                    (int) $reservation->voyage->trajet->comp_id,
-                    NotificationService::TYPE_PAIEMENT_A_VERIFIER,
-                    '⚠️ Paiement à vérifier',
-                    "{$clientNom} a payé {$service->ariary($montant)} par {$operateur} (référence {$numeroPaiement}) pour {$places} : {$voyageInfo}. "
-                        . 'Comparez avec le SMS reçu puis touchez « Confirmer le paiement ».',
-                    ['res_id' => $reservation->res_id]
-                );
-            } catch (\Exception $notifError) {
-                Log::warning('Notification paiement à vérifier : ' . $notifError->getMessage());
-            }
-
-            return response()->json([
-                'statut' => true,
-                'message' => 'Paiement envoyé. La compagnie le vérifie : vous recevrez une notification dès que votre billet est prêt.',
-                'data' => ['statut' => Reservation::PAIEMENT_A_VERIFIER] + $this->resumePaiement($reservation->fresh()),
-            ]);
-
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            throw $e;
-        } catch (\Exception $e) {
-            return response()->json([
-                'statut' => false,
-                'message' => $this->messageErreur($e)
-            ], 400);
-        }
-    }
-
     /** Résumé du paiement d'une réservation pour les écrans du client. */
     private function resumePaiement(Reservation $res): array
     {
@@ -488,14 +357,11 @@ class ReservationController extends Controller
                 ? (float) $res->montant_restant
                 : round((float) $res->montant_total - $aPayer, 2),
             'reference_paiement' => $res->numero_paiement,
-            'motif_refus' => (int) $res->res_statut === Reservation::PAIEMENT_REFUSE ? $res->res_paiement_refus_motif : null,
             'statut_label' => match ((int) $res->res_statut) {
                 1 => 'En attente de paiement',
                 2 => 'Confirmé',
-                3 => 'Paiement en vérification',
                 4 => 'Annulé',
                 6 => 'Annulé par vous',
-                7 => 'Paiement non confirmé',
                 default => 'Abandonné',
             },
         ];

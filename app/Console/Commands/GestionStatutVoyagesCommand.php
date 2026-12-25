@@ -14,7 +14,6 @@ class GestionStatutVoyagesCommand extends Command
     protected $description = 'Met à jour automatiquement les statuts des voyages : en cours, terminé, annulé avec notifications';
 
     private const SEUIL_RESERVATIONS = 5;
-    private const TAUX_COMMISSION = 0.05; // 5%
 
     public function handle(): int
     {
@@ -110,25 +109,6 @@ class GestionStatutVoyagesCommand extends Command
             $this->info("→ {$voyagesTermines->count()} voyage(s) terminé(s) (≥ " . self::SEUIL_RESERVATIONS . " réservations)");
         }
 
-        // 3bis. Gel de la commission : chaque billet payé d'un voyage Terminé, pas encore figé.
-        // Étape idempotente et auto-réparatrice (whereNull) : couvre les voyages qui
-        // viennent de passer Terminé ET ceux déjà terminés sans commission figée.
-        $billetsAFiger = Reservation::whereIn('res_statut', [2, 6])->where('res_canal', 1) // confirmée, ou annulée par le client sans remboursement
-            ->whereNull('res_commission')
-            ->whereHas('voyage', fn($q) => $q->where('voyage_statut', 3)) // voyage terminé
-            ->get();
-
-        foreach ($billetsAFiger as $res) {
-            $res->update([
-                'res_commission'      => round((float) $res->montant_total * self::TAUX_COMMISSION, 2),
-                'res_commission_taux' => self::TAUX_COMMISSION * 100, // stocké en % (5.00)
-            ]);
-        }
-
-        if ($billetsAFiger->count() > 0) {
-            $this->info("→ {$billetsAFiger->count()} commission(s) de billet figée(s)");
-        }
-
         // 4. Programmé/En cours → Annulé : échéance atteinte ET < 5 réservations (mais > 0)
         $voyagesAnnulesPeuRes = Voyage::with(['trajet.provinceDepart', 'trajet.provinceArrivee'])
             ->whereIn('voyage_statut', [1, 2])
@@ -163,7 +143,7 @@ class GestionStatutVoyagesCommand extends Command
             // Notifier chaque client de l'annulation + passer leur réservation à statut 4
             // + Marquer le remboursement en attente (uniquement si paiement reçu)
             $reservations = Reservation::where('voyage_id', $voyage->voyage_id)
-                ->whereIn('res_statut', [1, 2, 3])
+                ->whereIn('res_statut', [1, 2])
                 ->get();
 
             $aRembourser = 0.0;

@@ -9,7 +9,6 @@ use App\Models\Reservation\Reservation;
 use App\Models\Paiements\TypePaiement;
 use App\Models\Voyages\Voyage;
 use App\Models\Compagnies\Compagnie;
-use App\Models\Commissions\Collecte;
 use App\Services\Voiture\SiegeService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -26,12 +25,11 @@ class ReservationAdminController extends Controller
 {
     /**
      * Statut de réservation considéré comme « validé » pour la compagnie :
-     *  2 = confirmée (paiement vérifié par la compagnie, ou vente au guichet).
-     * 3 = paiement à vérifier : visible dans « Paiements à vérifier », pas encore valable.
+     *  2 = confirmée (payée dans l'application, ou vendue au guichet).
      */
     private const STATUTS_VALIDES = [2];
     // Argent encaissé par la compagnie : billets confirmés + billets annulés par le
-    // client sans remboursement (6). La commission FANDRIO reste due sur ces derniers.
+    // client sans remboursement (6). FANDRIO garde sa commission sur ces derniers.
     private const STATUTS_ENCAISSES = [2, 6];
 
     public function __construct(private SiegeService $siegeService) {}
@@ -750,23 +748,6 @@ class ReservationAdminController extends Controller
                 return response()->json(['statut' => false, 'message' => 'Cette réservation ne concerne pas votre compagnie.', 'validation' => 'invalide'], 403);
             }
 
-            // Paiement envoyé mais pas encore vérifié : l'agent peut le vérifier sur place
-            if ((int) $reservation->res_statut === Reservation::PAIEMENT_A_VERIFIER) {
-                $montant = Reservation::montantAPayer((float) $reservation->montant_total, (int) $reservation->res_part_payee);
-                return response()->json([
-                    'statut' => false,
-                    'validation' => 'a_verifier',
-                    'message' => 'Paiement à vérifier : comparez la référence ' . $reservation->numero_paiement . ' avec le SMS reçu, puis confirmez le paiement.',
-                    'data' => [
-                        'res_id' => $reservation->res_id,
-                        'res_numero' => $reservation->res_numero,
-                        'reference' => $reservation->numero_paiement,
-                        'operateur' => TypePaiement::where('type_paie_id', $reservation->type_paie_id)->value('type_paie_nom'),
-                        'montant_attendu' => $montant,
-                    ],
-                ], 409);
-            }
-
             // Vérifier le statut : 2 (confirmée) requis pour embarquer
             if (!in_array($reservation->res_statut, self::STATUTS_VALIDES, true)) {
                 $statutLabel = match ($reservation->res_statut) {
@@ -774,7 +755,6 @@ class ReservationAdminController extends Controller
                     4 => 'annulée',
                     5 => 'abandonnée',
                     6 => 'annulé par le client',
-                    7 => 'refusé (paiement non trouvé)',
                     default => 'dans un état inconnu'
                 };
                 return response()->json([
@@ -1012,8 +992,6 @@ class ReservationAdminController extends Controller
                     'res_part_payee' => $partPayee,
                     'type_paie_id' => $typeEspeces,
                     'res_canal' => Reservation::CANAL_GUICHET,
-                    'res_commission' => 0, // pas de commission FANDRIO au guichet
-                    'res_commission_taux' => 0,
                 ]);
                 $reservation->refresh(); // res_numero est attribué par un trigger SQL
                 $paiements->enregistrerEncaissement($reservation, $paye, 1, $typeEspeces, $reservation->res_numero, $admin->util_id,
@@ -1113,224 +1091,6 @@ class ReservationAdminController extends Controller
             return response()->json([
                 'statut' => false,
                 'message' => $this->messageErreur($e),
-            ], 500);
-        }
-    }
-
-    /**
-     * Portefeuille de la compagnie — vue financière avec commission plateforme
-     * Commission FANDRIO : 5% par billet vendu (par voyageur)
-     * GET /api/adminCompagnie/reservations/portefeuille
-     */
-    public function portefeuille(Request $request): JsonResponse
-    {
-        try {
-            $compagnieId = $this->getCompagnieId();
-            $tauxCommission = 0.05; // 5%
-
-            $voyageIds = Voyage::whereHas('trajet', fn($q) => $q->where('comp_id', $compagnieId))
-                ->pluck('voyage_id');
-
-            $reservationsBase = Reservation::whereIn('voyage_id', $voyageIds)
-                ->whereIn('res_statut', self::STATUTS_ENCAISSES);
-
-            // ── Solde global ──
-            // Commission FANDRIO : sur les ventes EN LIGNE uniquement (le guichet n'en paie pas)
-            $enLigne = fn($q) => (float)(clone $q)->where('res_canal', Reservation::CANAL_EN_LIGNE)->sum('montant_total');
-            $revenuBrut = (float)(clone $reservationsBase)->sum('montant_total');
-            $revenuGuichet = round($revenuBrut - $enLigne($reservationsBase), 2);
-            $totalBillets = (int)(clone $reservationsBase)->sum('nb_voyageurs');
-            $commissionTotale = round($enLigne($reservationsBase) * $tauxCommission, 2);
-            $revenuNet = round($revenuBrut - $commissionTotale, 2);
-
-            // ── Solde par période ──
-            $periodes = [
-                'aujourdhui' => (clone $reservationsBase)->whereDate('created_at', today()),
-                'cette_semaine' => (clone $reservationsBase)->whereBetween('created_at', [now()->startOfWeek(), now()->endOfWeek()]),
-                'ce_mois' => (clone $reservationsBase)->whereMonth('created_at', now()->month)->whereYear('created_at', now()->year),
-                'cette_annee' => (clone $reservationsBase)->whereYear('created_at', now()->year),
-            ];
-
-            $soldeParPeriode = [];
-            foreach ($periodes as $key => $query) {
-                $brut = (float)(clone $query)->sum('montant_total');
-                $billets = (int)(clone $query)->sum('nb_voyageurs');
-                $commission = round($enLigne($query) * $tauxCommission, 2);
-                $soldeParPeriode[$key] = [
-                    'brut' => $brut,
-                    'guichet' => round($brut - $enLigne($query), 2),
-                    'commission' => $commission,
-                    'net' => round($brut - $commission, 2),
-                    'billets' => $billets,
-                ];
-            }
-
-            // ── Évolution mensuelle (12 derniers mois) ──
-            $evolutionMensuelle = (clone $reservationsBase)
-                ->where('created_at', '>=', now()->subMonths(12))
-                ->select(
-                    DB::raw("TO_CHAR(created_at, 'YYYY-MM') as mois"),
-                    DB::raw("SUM(montant_total) as brut"),
-                    DB::raw("SUM(CASE WHEN res_canal = 1 THEN montant_total ELSE 0 END) as brut_en_ligne"),
-                    DB::raw("SUM(nb_voyageurs) as billets"),
-                    DB::raw("COUNT(*) as nb_reservations")
-                )
-                ->groupBy('mois')
-                ->orderBy('mois')
-                ->get()
-                ->map(fn($item) => [
-                    'mois' => $item->mois,
-                    'brut' => (float)$item->brut,
-                    'commission' => round((float)$item->brut_en_ligne * $tauxCommission, 2),
-                    'net' => round((float)$item->brut - (float)$item->brut_en_ligne * $tauxCommission, 2),
-                    'billets' => (int)$item->billets,
-                    'nb_reservations' => (int)$item->nb_reservations,
-                ]);
-
-            // ── Répartition par opérateur ──
-            $typesPaiement = TypePaiement::pluck('type_paie_nom', 'type_paie_id');
-            $repartitionOperateur = (clone $reservationsBase)
-                ->select('type_paie_id', DB::raw('SUM(montant_total) as brut'), DB::raw('SUM(CASE WHEN res_canal = 1 THEN montant_total ELSE 0 END) as brut_en_ligne'), DB::raw('SUM(nb_voyageurs) as billets'), DB::raw('COUNT(*) as nb_transactions'))
-                ->groupBy('type_paie_id')
-                ->get()
-                ->map(fn($item) => [
-                    'operateur' => $typesPaiement[$item->type_paie_id] ?? 'Non défini',
-                    'type_id' => $item->type_paie_id,
-                    'brut' => (float)$item->brut,
-                    'commission' => round((float)$item->brut_en_ligne * $tauxCommission, 2),
-                    'net' => round((float)$item->brut - (float)$item->brut_en_ligne * $tauxCommission, 2),
-                    'billets' => (int)$item->billets,
-                    'nb_transactions' => (int)$item->nb_transactions,
-                ]);
-
-            // ── Historique des transactions (paginé) ──
-            $query = Reservation::with(['utilisateur', 'voyage.trajet.provinceDepart', 'voyage.trajet.provinceArrivee'])
-                ->whereIn('voyage_id', $voyageIds)
-                ->whereIn('res_statut', self::STATUTS_ENCAISSES);
-
-            // Filtres optionnels
-            if ($request->filled('date_debut')) {
-                $query->whereDate('created_at', '>=', $request->date_debut);
-            }
-            if ($request->filled('date_fin')) {
-                $query->whereDate('created_at', '<=', $request->date_fin);
-            }
-            if ($request->filled('type_paie_id')) {
-                $query->where('type_paie_id', $request->type_paie_id);
-            }
-
-            $transactions = $query->orderBy('created_at', 'desc')
-                ->paginate($request->get('per_page', 20));
-
-            $transactionsData = $transactions->getCollection()->map(function ($res) use ($typesPaiement, $tauxCommission) {
-                $brut = (float)$res->montant_total;
-                $guichet = (int) $res->res_canal === Reservation::CANAL_GUICHET;
-                $commission = $guichet ? 0.0 : round($brut * $tauxCommission, 2);
-                return [
-                    'res_id' => $res->res_id,
-                    'res_numero' => $res->res_numero,
-                    'date' => $res->created_at->format('d/m/Y H:i'),
-                    'date_raw' => $res->created_at->toISOString(),
-                    'client' => $guichet
-                        ? 'Vente au guichet'
-                        : ($res->utilisateur ? ($res->utilisateur->util_prenom . ' ' . $res->utilisateur->util_nom) : null),
-                    'canal' => $guichet ? 'guichet' : 'en_ligne',
-                    'trajet' => $res->voyage?->trajet
-                        ? ($res->voyage->trajet->provinceDepart->pro_nom . ' → ' . $res->voyage->trajet->provinceArrivee->pro_nom)
-                        : null,
-                    'voyage_date' => $res->voyage?->voyage_date?->format('d/m/Y'),
-                    'nb_voyageurs' => $res->nb_voyageurs,
-                    'brut' => $brut,
-                    'commission' => $commission,
-                    'net' => round($brut - $commission, 2),
-                    'operateur' => $typesPaiement[$res->type_paie_id] ?? 'Non défini',
-                    'type_paie_id' => $res->type_paie_id,
-                    'numero_paiement' => $res->numero_paiement,
-                ];
-            });
-
-            return response()->json([
-                'statut' => true,
-                'data' => [
-                    'taux_commission' => $tauxCommission * 100, // 5
-                    'solde' => [
-                        'brut' => $revenuBrut,
-                        'commission' => $commissionTotale,
-                        'net' => $revenuNet,
-                        'guichet' => $revenuGuichet,
-                        'total_billets' => $totalBillets,
-                        'total_reservations' => (int)(clone $reservationsBase)->count(),
-                    ],
-                    'par_periode' => $soldeParPeriode,
-                    'evolution_mensuelle' => $evolutionMensuelle,
-                    'repartition_operateur' => $repartitionOperateur,
-                    'transactions' => $transactionsData,
-                    'pagination' => [
-                        'total' => $transactions->total(),
-                        'current_page' => $transactions->currentPage(),
-                        'last_page' => $transactions->lastPage(),
-                        'per_page' => $transactions->perPage(),
-                    ],
-                ]
-            ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'statut' => false,
-                'message' => $this->messageErreur($e)
-            ], 500);
-        }
-    }
-
-    /**
-     * Informations de collecte de commission pour la compagnie
-     * GET /api/adminCompagnie/reservations/ma-collecte
-     */
-    public function maCollecte(): JsonResponse
-    {
-        try {
-            $compagnieId = $this->getCompagnieId();
-            $compagnie = Compagnie::findOrFail($compagnieId);
-            $service = app(\App\Services\Commission\CommissionService::class);
-
-            $collectes = Collecte::with(['initiePar', 'confirmePar'])
-                ->where('comp_id', $compagnieId)
-                ->orderByDesc('coll_date_prevue')->orderByDesc('coll_id')
-                ->limit(50)
-                ->get();
-
-            // À verser, et versements déclarés en cours de vérification par FANDRIO
-            $aVerser = $collectes->whereIn('coll_statut', [Collecte::EN_ATTENTE, Collecte::DECLAREE])->sortBy('coll_id')->values();
-
-            return response()->json([
-                'statut' => true,
-                'data' => [
-                    'config' => [
-                        'seuil_voyages'     => (int) $compagnie->comm_seuil_voyages,
-                        'commission_active' => (bool) ($compagnie->comm_actif ?? true),
-                        'taux'              => 5,
-                        'avertissement_jours' => \App\Services\Commission\CommissionService::AVERTISSEMENT_JOURS,
-                        'suspension_jours'  => \App\Services\Commission\CommissionService::GRACE_DAYS,
-                        'delai_max_jours'   => \App\Services\Commission\CommissionService::DELAI_MAX_JOURS,
-                    ],
-                    'suspendu' => (bool) $compagnie->comp_suspendu_commission,
-                    // Où envoyer la commission (mobile money FANDRIO)
-                    'comptes_fandrio' => $service->comptesFandrio(),
-                    'tranche_en_cours' => $service->trancheEnCours($compagnie),
-                    'a_verser' => $aVerser->map(fn($c) => $service->formater($c))->all(),
-                    'totaux' => [
-                        'total_collecte'   => (float) Collecte::where('comp_id', $compagnieId)->where('coll_statut', Collecte::CONFIRMEE)->sum('coll_montant_commission'),
-                        'total_en_attente' => (float) $aVerser->where('coll_statut', Collecte::EN_ATTENTE)->sum('coll_montant_commission'),
-                        'total_a_verifier' => (float) $aVerser->where('coll_statut', Collecte::DECLAREE)->sum('coll_montant_commission'),
-                        'nb_collectes'     => $collectes->count(),
-                    ],
-                    'collectes' => $collectes->map(fn($c) => $service->formater($c))->all(),
-                    'journal'   => $service->journal($compagnieId, 50),
-                ],
-            ]);
-        } catch (\Exception $e) {
-            return response()->json([
-                'statut' => false,
-                'message' => $this->messageErreur($e)
             ], 500);
         }
     }

@@ -13,9 +13,9 @@ use Illuminate\Support\Facades\DB;
 /**
  * Admin système : chiffre d'affaires de la plateforme et contrôle des paiements.
  *
- * L'argent des billets va directement sur le compte mobile money de chaque compagnie ;
- * FANDRIO gagne une commission de 5 % sur les ventes EN LIGNE, encaissée par
- * les collectes. Les ventes au guichet sont données pour information.
+ * Les billets achetés dans l'application sont payés sur le compte marchand FANDRIO :
+ * FANDRIO garde sa commission de 5 % au moment du paiement et reverse le reste à la
+ * compagnie. Les ventes au guichet ne paient pas de commission (données pour information).
  */
 class PlateformeController extends Controller
 {
@@ -63,16 +63,6 @@ class PlateformeController extends Controller
                 ->groupBy('jour')->orderBy('jour')->get()
                 ->map(fn($l) => ['jour' => $l->jour, 'en_ligne' => (float) $l->en_ligne, 'commission' => round((float) $l->en_ligne * self::TAUX_COMMISSION, 2), 'billets' => (int) $l->billets]);
 
-            // ── Collectes : encaissé sur la période, reste à encaisser (toutes périodes) ──
-            $collectes = fn() => DB::table('fandrio_app.collectes as co')->when($compId, fn($q) => $q->where('co.comp_id', $compId));
-            $encaisse = $collectes()->where('co.coll_statut', 2)
-                ->whereBetween('co.coll_date_confirmation', [$du, $au])
-                ->selectRaw('COALESCE(SUM(co.coll_montant_commission), 0) AS montant, COUNT(*) AS nb')->first();
-            $attente = $collectes()->where('co.coll_statut', 1)
-                ->selectRaw('co.comp_id, SUM(co.coll_montant_commission) AS montant, MIN(co.coll_date_prevue) AS echeance,
-                    SUM(CASE WHEN co.coll_date_prevue < CURRENT_DATE THEN co.coll_montant_commission ELSE 0 END) AS en_retard')
-                ->groupBy('co.comp_id')->get()->keyBy('comp_id');
-
             // ── Par compagnie ──
             $ventesCie = $base($du, $au)
                 ->groupBy('t.comp_id')
@@ -84,27 +74,22 @@ class PlateformeController extends Controller
             $compagnies = DB::table('fandrio_app.compagnies')
                 ->where('comp_statut', '<>', 3)
                 ->when($compId, fn($q) => $q->where('comp_id', $compId))
-                ->get(['comp_id', 'comp_nom', 'comp_statut', 'comp_suspendu_commission']);
-            $parCompagnie = $compagnies->map(function ($c) use ($ventesCie, $attente) {
+                ->get(['comp_id', 'comp_nom', 'comp_statut']);
+            $parCompagnie = $compagnies->map(function ($c) use ($ventesCie) {
                 $v = $ventesCie->get($c->comp_id);
-                $a = $attente->get($c->comp_id);
                 $enLigne = (float) ($v->en_ligne ?? 0);
                 return [
                     'comp_id' => (int) $c->comp_id,
                     'nom' => $c->comp_nom,
                     'statut' => (int) $c->comp_statut,
-                    'suspendu' => (bool) $c->comp_suspendu_commission,
                     'en_ligne' => $enLigne,
                     'guichet' => (float) ($v->guichet ?? 0),
                     'billets_en_ligne' => (int) ($v->billets_en_ligne ?? 0),
                     'commission' => round($enLigne * self::TAUX_COMMISSION, 2),
-                    'a_encaisser' => (float) ($a->montant ?? 0),
-                    'en_retard' => (float) ($a->en_retard ?? 0),
-                    'echeance' => $a?->echeance ? Carbon::parse($a->echeance)->toDateString() : null,
                 ];
             })
-                // Compagnies sans activité ni dette en bas de liste
-                ->sortByDesc(fn($c) => [$c['en_ligne'] + $c['guichet'] > 0 || $c['a_encaisser'] > 0 ? 1 : 0, $c['commission'], $c['guichet']])
+                // Compagnies sans activité en bas de liste
+                ->sortByDesc(fn($c) => [$c['en_ligne'] + $c['guichet'] > 0 ? 1 : 0, $c['commission'], $c['guichet']])
                 ->values();
 
             // ── Par opérateur (ventes en ligne) ──
@@ -127,10 +112,6 @@ class PlateformeController extends Controller
                         'billets_en_ligne' => (int) $t->billets_en_ligne,
                         'billets_guichet' => (int) $t->billets_guichet,
                         'reservations_en_ligne' => (int) $t->reservations_en_ligne,
-                        'encaisse' => (float) $encaisse->montant,
-                        'nb_collectes_encaissees' => (int) $encaisse->nb,
-                        'a_encaisser' => (float) $attente->sum('montant'),
-                        'en_retard' => (float) $attente->sum('en_retard'),
                     ],
                     'precedent' => [
                         'du' => $precDu->toDateString(),
@@ -170,14 +151,6 @@ class PlateformeController extends Controller
                 throw new \InvalidArgumentException('Trop de ventes sur cette période pour un seul fichier : choisissez une période plus courte.');
             }
 
-            $collectes = DB::table('fandrio_app.collectes as co')
-                ->join('fandrio_app.compagnies as c', 'c.comp_id', '=', 'co.comp_id')
-                ->where('co.coll_statut', 2)
-                ->whereBetween('co.coll_date_confirmation', [$du, $au])
-                ->when($compId, fn($q) => $q->where('co.comp_id', $compId))
-                ->orderBy('co.coll_date_confirmation')
-                ->get(['c.comp_nom', 'co.coll_periode_debut', 'co.coll_periode_fin', 'co.coll_montant_brut', 'co.coll_montant_commission', 'co.coll_date_confirmation', 'co.coll_mode']);
-
             return response()->json([
                 'statut' => true,
                 'data' => [
@@ -192,14 +165,6 @@ class PlateformeController extends Controller
                         'montant' => (float) $l->montant_total,
                         'commission' => round((float) $l->montant_total * self::TAUX_COMMISSION, 2),
                     ]),
-                    'collectes' => $collectes->map(fn($c) => [
-                        'compagnie' => $c->comp_nom,
-                        'periode' => Carbon::parse($c->coll_periode_debut)->format('d/m/Y') . ' – ' . Carbon::parse($c->coll_periode_fin)->format('d/m/Y'),
-                        'ventes' => (float) $c->coll_montant_brut,
-                        'commission' => (float) $c->coll_montant_commission,
-                        'payee_le' => Carbon::parse($c->coll_date_confirmation)->format('Y-m-d H:i'),
-                        'mode' => $c->coll_mode === 'mobile_money' ? 'Mobile money (référence vérifiée)' : 'Manuel',
-                    ]),
                 ],
             ]);
         } catch (\InvalidArgumentException $e) {
@@ -212,7 +177,6 @@ class PlateformeController extends Controller
     /**
      * GET /api/admin/controle-paiements
      * Cas à surveiller :
-     *  - paiement_a_verifier : le client a payé, la compagnie n'a pas encore vérifié (retard après 10 min) ;
      *  - voyage_annule       : voyage annulé par la compagnie, client à rembourser (retard après 48 h) ;
      *  - non_recu            : le client dit ne pas avoir reçu son remboursement ;
      *  - attente_client      : remboursé par la compagnie, le client n'a pas encore confirmé.
@@ -246,17 +210,13 @@ class PlateformeController extends Controller
                     'telephone' => $l->util_phone,
                     'montant' => $montant,
                     'operateur' => $l->type_paie_id ? ($typesPaiement[$l->type_paie_id] ?? null) : null,
-                    'reference' => $cas === 'paiement_a_verifier' ? $l->numero_paiement : ($l->res_remb_reference ?: $l->numero_paiement),
+                    'reference' => $l->res_remb_reference ?: $l->numero_paiement,
                     'contestations' => (int) $l->res_remb_contestations,
                     'depuis' => $d->format('Y-m-d H:i'),
                     'minutes' => (int) $d->diffInMinutes(now()),
                     'heures' => (int) $d->diffInHours(now()),
                 ];
             };
-
-            $aVerifier = $base()->where('r.res_statut', 3)->orderBy('r.res_paiement_soumis_le')->get($colonnes)
-                ->map(fn($l) => $formater($l, 'paiement_a_verifier', $l->res_paiement_soumis_le ?? $l->updated_at,
-                    Reservation::montantAPayer((float) $l->montant_total, (int) $l->res_part_payee)));
 
             $aRembourser = $base()->where('r.res_remb_statut', 1)->orderBy('r.updated_at')->get($colonnes)
                 ->map(fn($l) => $formater($l, (int) $l->res_remb_contestations > 0 ? 'non_recu' : 'voyage_annule', $l->updated_at,
@@ -265,10 +225,8 @@ class PlateformeController extends Controller
             $attenteClient = $base()->where('r.res_remb_statut', 2)->orderBy('r.res_remb_date')->get($colonnes)
                 ->map(fn($l) => $formater($l, 'attente_client', $l->res_remb_date ?? $l->updated_at, (float) ($l->res_remb_montant ?? $l->montant_avance)));
 
-            $cas = $aVerifier->concat($aRembourser)->concat($attenteClient)->values();
-            $enRetard = fn($l) => $l['cas'] === 'paiement_a_verifier'
-                ? $l['minutes'] >= Reservation::MINUTES_RETARD_VERIFICATION
-                : $l['heures'] >= self::HEURES_RETARD_REMBOURSEMENT;
+            $cas = $aRembourser->concat($attenteClient)->values();
+            $enRetard = fn($l) => $l['heures'] >= self::HEURES_RETARD_REMBOURSEMENT;
             $resume = fn(string $c) => [
                 'nb' => $cas->where('cas', $c)->count(),
                 'montant' => (float) $cas->where('cas', $c)->sum('montant'),
@@ -282,9 +240,7 @@ class PlateformeController extends Controller
                 'data' => [
                     'total' => $cas->count(),
                     'seuil_retard_heures' => self::HEURES_RETARD_REMBOURSEMENT,
-                    'seuil_retard_minutes' => Reservation::MINUTES_RETARD_VERIFICATION,
                     'resume' => [
-                        'paiement_a_verifier' => $resume('paiement_a_verifier'),
                         'voyage_annule' => $resume('voyage_annule'),
                         'non_recu' => $resume('non_recu'),
                         'attente_client' => $resume('attente_client'),

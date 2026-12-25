@@ -32,8 +32,7 @@ use App\Http\Controllers\Admin\PlateformeController;
 use App\Http\Controllers\Admin\AccesController;
 use App\Http\Controllers\AdminCompagnie\EquipeController;
 use App\Http\Controllers\AdminCompagnie\VersementController;
-use App\Http\Controllers\AdminCompagnie\CommissionVersementController;
-use App\Http\Controllers\AdminCompagnie\PaiementVerificationController;
+use App\Http\Controllers\AdminCompagnie\ResteAPayerController;
 use App\Http\Controllers\Paiement\PasserelleController;
 use App\Http\Controllers\Admin\DemandePartenaireController;
 use App\Http\Controllers\Notification\NotificationController;
@@ -53,6 +52,8 @@ Route::middleware(['api.key'])->group(function () {
 
     // Page d'accueil intelligente (avec géolocalisation optionnelle)
     Route::get('/accueil', [AccueilController::class, 'index']);
+    // Autres voyages d'une compagnie (bouton « Voir les autres voyages » d'une carte)
+    Route::get('/accueil/compagnies/{compId}/voyages', [AccueilController::class, 'voyagesCompagnie'])->whereNumber('compId');
 
     // Routes publiques pour la recherche (accessibles sans authentification)
     Route::prefix('recherche')->group(function () {
@@ -152,7 +153,6 @@ Route::middleware(['api.key', 'auth:api', 'compte'])->group(function () {
         Route::get('/', [\App\Http\Controllers\Client\ReservationController::class, 'index']);
         Route::get('/dashboard', [\App\Http\Controllers\Client\ReservationController::class, 'dashboard']);
         Route::post('/', [\App\Http\Controllers\Client\ReservationController::class, 'store']);
-        Route::post('/{id}/confirm', [\App\Http\Controllers\Client\ReservationController::class, 'confirm']);
         // Paiement direct dans l'application (passerelle FANDRIO) quand l'opérateur est activé
         Route::post('/{id}/payer-mobile', [PasserelleController::class, 'payer'])->middleware('throttle:10,1');
         Route::post('/{id}/cancel', [\App\Http\Controllers\Client\ReservationController::class, 'cancel']);
@@ -224,10 +224,6 @@ Route::middleware(['api.key', 'auth:api', 'compte', 'role:3'])->prefix('admin')-
     Route::get('/reversements', [PasserelleController::class, 'reversements']);
     Route::post('/reversements/{id}/relancer', [PasserelleController::class, 'relancer'])->whereNumber('id');
 
-    // Comptes mobile money de FANDRIO (réception des commissions)
-    Route::get('/comptes-fandrio', [CommissionController::class, 'comptesFandrio']);
-    Route::put('/comptes-fandrio', [CommissionController::class, 'enregistrerComptesFandrio']);
-
     // Accès des comptes : admin principal d'une compagnie, mot de passe provisoire
     Route::patch('/compagnies/{id}/admin-principal', [AccesController::class, 'designerPrincipal']);
     Route::post('/utilisateurs/{id}/mot-de-passe-provisoire', [AccesController::class, 'motDePasseProvisoire']);
@@ -239,22 +235,9 @@ Route::middleware(['api.key', 'auth:api', 'compte', 'role:3'])->prefix('admin')-
 
     Route::prefix('commissions')->group(function () {
         Route::get('/dashboard', [CommissionController::class, 'dashboard']);
-        Route::get('/vue-globale', [CommissionController::class, 'vueGlobale']);
         Route::get('/evolution', [CommissionController::class, 'evolution']);
         Route::get('/compagnies', [CommissionController::class, 'listeCompagnies']);
         Route::get('/compagnies/{compagnieId}', [CommissionController::class, 'detailCompagnie']);
-        Route::patch('/{commId}/statut', [CommissionController::class, 'confirmerReception']);
-        Route::patch('/compagnies/{compagnieId}/versement', [CommissionController::class, 'updateVersement']);
-        Route::patch('/compagnies/{compagnieId}/toggle', [CommissionController::class, 'toggleCommission']);
-
-        // Collectes
-        Route::get('/collectes', [CommissionController::class, 'listeCollectes']);
-        Route::get('/collectes/dues', [CommissionController::class, 'collectesDues']);
-        Route::get('/collectes/{collecteId}', [CommissionController::class, 'detailCollecte']);
-        Route::post('/collectes/{collecteId}/confirmer', [CommissionController::class, 'confirmerCollecte']);
-        Route::post('/collectes/{collecteId}/refuser', [CommissionController::class, 'refuserCollecte']);
-        Route::post('/collectes/{collecteId}/relancer', [CommissionController::class, 'relancerCollecte']);
-        Route::get('/collectes/compagnie/{compagnieId}', [CommissionController::class, 'historiqueCollectes']);
     });
 });
 
@@ -355,24 +338,14 @@ Route::middleware(['api.key', 'auth:api', 'compte', 'role:2'])->prefix('adminCom
         Route::post('/scanner-qr', [ReservationAdminController::class, 'scannerQR']);
         Route::post('/{resId}/embarquer', [ReservationAdminController::class, 'embarquer']);
         Route::post('/guichet', [ReservationAdminController::class, 'venteGuichet']);
-        Route::get('/portefeuille', [ReservationAdminController::class, 'portefeuille']);
-        Route::get('/ma-collecte', [ReservationAdminController::class, 'maCollecte']);
         // Reste à payer au guichet (billets payés à moitié)
-        Route::get('/restes-a-payer', [PaiementVerificationController::class, 'restes']);
-        Route::post('/{resId}/regler-reste', [PaiementVerificationController::class, 'reglerReste']);
+        Route::get('/restes-a-payer', [ResteAPayerController::class, 'restes']);
+        Route::post('/{resId}/regler-reste', [ResteAPayerController::class, 'reglerReste']);
     });
 
     // Passerelle : vérifier ses numéros de reversement, relevé des reversements reçus de FANDRIO
     Route::post('/modes-paiement/{typePaieId}/verifier', [PasserelleController::class, 'verifierNumero'])->whereNumber('typePaieId');
     Route::get('/reversements', [PasserelleController::class, 'releveCompagnie']);
-
-    // Paiements envoyés par les clients, à vérifier avec le SMS reçu
-    Route::prefix('paiements')->group(function () {
-        Route::get('/a-verifier', [PaiementVerificationController::class, 'index']);
-        Route::get('/compteur', [PaiementVerificationController::class, 'compteur']);
-        Route::post('/{resId}/confirmer', [PaiementVerificationController::class, 'confirmer'])->whereNumber('resId');
-        Route::post('/{resId}/refuser', [PaiementVerificationController::class, 'refuser'])->whereNumber('resId');
-    });
 
     // Chiffre d'affaires sur période libre (+ détail pour l'export Excel)
     Route::get('/chiffre-affaires', [ChiffreAffairesController::class, 'resume']);
@@ -395,11 +368,6 @@ Route::middleware(['api.key', 'auth:api', 'compte', 'role:2'])->prefix('adminCom
     Route::get('/caisse', [CaisseController::class, 'jour']);
     Route::get('/caisse/ventes', [CaisseController::class, 'ventes']);
     Route::post('/caisse/cloturer', [CaisseController::class, 'cloturer']);
-
-    // Commission FANDRIO : la compagnie déclare son versement mobile money (référence)
-    Route::prefix('commissions')->group(function () {
-        Route::post('/collectes/{collecteId}/declarer', [CommissionVersementController::class, 'declarer']);
-    });
 
     // Compagnies partenaires (réception des voitures à destination)
     Route::prefix('partenaires')->group(function () {

@@ -25,9 +25,6 @@ class Kernel extends ConsoleKernel
         // (anciennement exécuté à chaque GET plan de sièges / dashboard client)
         $schedule->command('reservations:liberer-expirees')->everyMinute()->withoutOverlapping()->onOneServer();
 
-        // Paiements clients pas encore vérifiés par la compagnie : relance à 5 min, 10 min, puis toutes les 15 min
-        $schedule->command('paiements:relancer-verifications')->everyMinute()->withoutOverlapping()->onOneServer();
-
         // Passerelle mobile money : état des paiements en attente, reversements aux compagnies
         $schedule->command('paiements:suivre-passerelle')->everyMinute()->withoutOverlapping()->onOneServer();
 
@@ -48,12 +45,6 @@ class Kernel extends ConsoleKernel
         // Rappels de voyage : J-2, J-1, J-0 (dédup par jour) + avertissement clients 8h avant
         // (toutes les heures pour couvrir les voyages partant à n'importe quelle heure)
         $schedule->command('voyages:rappels')->hourly()->onOneServer();
-
-        // Commission FANDRIO : tranche à verser dès N voyages terminés (ou 30 jours) — toutes les 15 min
-        $schedule->command('commissions:generer-collectes')->everyFifteenMinutes()->withoutOverlapping()->onOneServer();
-
-        // Commission non versée : rappel quotidien, avertissement à 7 j, suspension après 14 j (08:00)
-        $schedule->command('commissions:suspendre-impayees')->dailyAt('08:00')->onOneServer();
 
         // Versements aux chauffeurs : figer les voyages passés et rappeler les non réglés (08:00)
         $schedule->command('versements:rappels')->dailyAt('08:00')->onOneServer();

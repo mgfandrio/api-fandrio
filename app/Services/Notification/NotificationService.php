@@ -9,18 +9,14 @@ use App\Models\Utilisateurs\Utilisateur;
 
 class NotificationService
 {
-    /** Types de notification (notif_type) ajoutés avec le paiement vérifié */
+    /** Types de notification (notif_type) liés au paiement et aux remboursements */
     public const TYPE_PAIEMENT_CONFIRME = 12;          // client : paiement confirmé, billet prêt
-    public const TYPE_PAIEMENT_A_VERIFIER = 20;        // compagnie : paiement à vérifier (urgent)
-    public const TYPE_PAIEMENT_REFUSE = 21;            // client : paiement non trouvé (urgent)
     public const TYPE_REMBOURSEMENT_A_CONFIRMER = 22;  // client : remboursement effectué, à confirmer (urgent)
     public const TYPE_REMBOURSEMENT_A_FAIRE = 23;      // compagnie : remboursement à faire / non reçu (urgent)
-    public const TYPE_COMMISSION_DECLAREE = 24;        // admin système : versement de commission à vérifier
-    public const TYPE_COMMISSION_REFUSEE = 25;         // compagnie : versement de commission non trouvé (urgent)
     public const TYPE_PASSERELLE_A_TRAITER = 26;       // admin système : paiement à rembourser, reversement bloqué (urgent)
 
     /** Notifications à afficher en rouge (téléphone et écrans) : une action est attendue. */
-    public const TYPES_URGENTS = [20, 21, 22, 23, 24, 25, 26];
+    public const TYPES_URGENTS = [22, 23, 26];
 
     public static function estUrgent(int $type): bool
     {

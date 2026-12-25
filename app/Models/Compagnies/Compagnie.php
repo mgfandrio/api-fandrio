@@ -36,21 +36,15 @@ class Compagnie extends Model
         'comp_logo',
         'comp_statut',
         'comp_localisation',
-        'comm_seuil_voyages',
-        'comm_actif',
         'comp_mode_vip',
         'comp_mode_premium',
-        'comp_suspendu_commission'
     ];
 
     protected $casts = [
         'created_at' => 'datetime',
         'updated_at' => 'datetime',
-        'comm_actif'  => 'boolean',
-        'comm_seuil_voyages' => 'integer',
         'comp_mode_vip' => 'boolean',
         'comp_mode_premium' => 'boolean',
-        'comp_suspendu_commission' => 'boolean'
     ];
 
     /**
@@ -93,7 +87,7 @@ class Compagnie extends Model
             'fandrio_app.compagnie_paiements',
             'comp_id',
             'type_paie_id'
-        )->withPivot('comp_paie_statut', 'comp_paie_numero', 'comp_paie_titulaire')
+        )->withPivot('comp_paie_statut', 'comp_paie_numero', 'comp_paie_titulaire', 'comp_paie_verifie_le')
          ->wherePivot('comp_paie_statut', 1);
     }
 

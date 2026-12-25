@@ -34,17 +34,10 @@ class Reservation extends Model
         'res_remb_reference',
         'res_remb_note',
         'res_remb_motif',
-        'res_commission',
-        'res_commission_taux',
-        'coll_id',
         'res_canal',
         'res_part_payee',
         'res_paiement_soumis_le',
         'res_paiement_verifie_le',
-        'res_paiement_verifie_par',
-        'res_paiement_refus_motif',
-        'res_paiement_relances',
-        'res_paiement_relance_le',
         'res_reste_regle_le',
         'res_reste_regle_par',
         'res_remb_par',
@@ -56,12 +49,10 @@ class Reservation extends Model
 
     /** Statuts (res_statut) */
     public const EN_ATTENTE = 1;          // réservée, paiement à envoyer (2 min)
-    public const CONFIRMEE = 2;           // paiement vérifié par la compagnie : billet valable
-    public const PAIEMENT_A_VERIFIER = 3; // référence envoyée, la compagnie vérifie (sièges gardés)
+    public const CONFIRMEE = 2;           // payé dans l'application (ou au guichet) : billet valable
     public const ANNULEE = 4;
     public const ABANDONNEE = 5;
     public const ANNULEE_CLIENT = 6;
-    public const PAIEMENT_REFUSE = 7;     // paiement introuvable : sièges libérés
 
     /** Statuts du remboursement (res_remb_statut) */
     public const REMB_A_FAIRE = 1;
@@ -69,22 +60,17 @@ class Reservation extends Model
     public const REMB_REFUSE = 3;     // ancien : la compagnie ne peut plus refuser
     public const REMB_RECU = 4;       // le client a confirmé la réception
 
-    /** La compagnie doit vérifier un paiement dans ce délai (minutes), sinon il est « en retard ». */
-    public const MINUTES_RELANCE_VERIFICATION = 5;
-    public const MINUTES_RETARD_VERIFICATION = 10;
-
     /** Réservation en ligne fermée ce nombre d'heures avant le départ (le guichet reste ouvert). */
     public const HEURES_FERMETURE_EN_LIGNE = 2;
 
     /**
      * Ce que la compagnie doit rembourser si ELLE annule le voyage : ce que le client a payé
-     * (avance vérifiée, ou paiement envoyé encore en vérification). 0 = rien à rembourser.
+     * (le montant payé dans l'application). 0 = rien à rembourser.
      */
     public function montantARembourser(): float
     {
         return match ((int) $this->res_statut) {
             self::CONFIRMEE => (float) $this->montant_avance,
-            self::PAIEMENT_A_VERIFIER => self::montantAPayer((float) $this->montant_total, (int) $this->res_part_payee),
             default => 0.0,
         };
     }
@@ -140,9 +126,6 @@ class Reservation extends Model
         'res_remb_motif' => 'integer',
         'res_remb_montant' => 'decimal:2',
         'res_remb_date' => 'datetime',
-        'res_commission' => 'decimal:2',
-        'res_commission_taux' => 'decimal:2',
-        'coll_id' => 'integer',
         'res_canal' => 'integer',
         'res_part_payee' => 'integer',
         'montant_total' => 'decimal:2',
@@ -150,8 +133,6 @@ class Reservation extends Model
         'montant_restant' => 'decimal:2',
         'res_paiement_soumis_le' => 'datetime',
         'res_paiement_verifie_le' => 'datetime',
-        'res_paiement_relances' => 'integer',
-        'res_paiement_relance_le' => 'datetime',
         'res_reste_regle_le' => 'datetime',
         'res_remb_confirme_le' => 'datetime',
         'res_remb_contestations' => 'integer',
@@ -173,14 +154,6 @@ class Reservation extends Model
     public function voyage()
     {
         return $this->belongsTo(Voyage::class, 'voyage_id', 'voyage_id');
-    }
-
-    /**
-     * Relation avec la collecte qui a facturé cette réservation
-     */
-    public function collecte()
-    {
-        return $this->belongsTo(\App\Models\Commissions\Collecte::class, 'coll_id', 'coll_id');
     }
 
     /**

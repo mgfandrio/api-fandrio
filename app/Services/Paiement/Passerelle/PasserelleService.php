@@ -19,9 +19,8 @@ use Illuminate\Support\Str;
  * Passerelle de paiement mobile money : l'argent du client arrive sur le compte marchand
  * FANDRIO chez l'opérateur choisi, FANDRIO garde sa commission (5 % du prix du billet)
  * et reverse le reste au numéro de la compagnie CHEZ LE MÊME OPÉRATEUR.
- *
- * Tant qu'un opérateur est en pilote « manuel » (par défaut), rien ne change : le client
- * envoie l'argent à la compagnie et saisit la référence, que la compagnie vérifie.
+ * C'est le seul moyen de payer un billet dans l'application : un opérateur désactivé
+ * n'est simplement pas proposé au client.
  */
 class PasserelleService
 {
@@ -64,7 +63,7 @@ class PasserelleService
         return $this->reglages()[$typePaieId] ?? null;
     }
 
-    /** Pilote à utiliser pour un opérateur (selon son réglage), ou null s'il est en manuel. */
+    /** Pilote à utiliser pour un opérateur (selon son réglage), ou null s'il est désactivé. */
     public function pilote(int $typePaieId): ?PiloteMobileMoney
     {
         $r = $this->reglage($typePaieId);
@@ -118,6 +117,39 @@ class PasserelleService
             return false;
         }
         return $r->pp_pilote === PasserellePaiement::SIMULATION || $mode->comp_paie_verifie_le !== null;
+    }
+
+    /**
+     * Opérateurs proposés au client pour une compagnie (modes chargés avec `modesPaiement`) :
+     * seulement ceux qui se paient dans l'application, sans le numéro de la compagnie
+     * (l'argent arrive sur le compte marchand FANDRIO). Même règle que estAutomatique(),
+     * sans requête supplémentaire.
+     */
+    public function modesClient(\App\Models\Compagnies\Compagnie $compagnie): array
+    {
+        return $compagnie->modesPaiement
+            ->filter(function ($mode) {
+                if ((int) $mode->type_paie_type !== 1 || !filled($mode->pivot->comp_paie_numero ?? null)) {
+                    return false;
+                }
+                $r = $this->reglage((int) $mode->type_paie_id);
+                if (!$r || !$r->estAutomatique()) {
+                    return false;
+                }
+                if ($r->pp_pilote === PasserellePaiement::SIMULATION) {
+                    return true;
+                }
+                return filled($r->pp_marchand_numero) && ($mode->pivot->comp_paie_verifie_le ?? null) !== null
+                    && (bool) $this->pilote((int) $mode->type_paie_id)?->estPret();
+            })
+            ->values()
+            ->map(fn($mode) => [
+                'type_paie_id' => (int) $mode->type_paie_id,
+                'nom_paie' => $mode->type_paie_nom,
+                'type_paie' => 'mobile_money',
+                'automatique' => true,
+            ])
+            ->all();
     }
 
     // ---------------------------------------------------------------------------------

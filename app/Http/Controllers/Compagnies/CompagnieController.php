@@ -101,7 +101,6 @@ class CompagnieController extends Controller
                 'provinces_desservies.*' => 'integer|exists:provinces,pro_id',
                 'modes_paiement' => 'sometimes|array',
                 'comp_localisation' => 'required|integer|exists:provinces,pro_id',
-                'comm_seuil_voyages' => 'sometimes|integer|min:1|max:100',
 
                 // Données admin compagnie
                 'admin_nom' => 'required|string|max:100',
@@ -235,8 +234,7 @@ class CompagnieController extends Controller
                 'comp_localisation' => 'required|integer|exists:provinces,pro_id',
                 'provinces_desservies' => 'sometimes|array',
                 'provinces_desservies.*' => 'integer|exists:provinces,pro_id',
-                'modes_paiement' => 'sometimes|array',
-                'comm_seuil_voyages' => 'sometimes|integer|min:1|max:100'
+                'modes_paiement' => 'sometimes|array'
             ]);
 
             $compagnieDTO = CompagnieDTO::fromRequest($request->all());

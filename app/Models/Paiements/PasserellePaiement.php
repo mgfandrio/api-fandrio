@@ -6,15 +6,14 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * Réglage du paiement pour un opérateur mobile money (MVola, Orange Money, Airtel Money).
- * pilote : manuel (référence vérifiée par la compagnie, fonctionnement actuel),
- * simulation (essais sans argent) ou api (API réelle de l'opérateur).
+ * pilote : simulation (essais sans argent) ou api (API réelle de l'opérateur).
+ * Un opérateur désactivé (pp_actif = false) n'est pas proposé aux clients.
  */
 class PasserellePaiement extends Model
 {
     protected $table = 'fandrio_app.passerelles_paiement';
     protected $primaryKey = 'pp_id';
 
-    public const MANUEL = 'manuel';
     public const SIMULATION = 'simulation';
     public const API = 'api';
 
@@ -29,7 +28,7 @@ class PasserellePaiement extends Model
         'pp_delai_minutes' => 'integer',
     ];
 
-    /** Le paiement passe par FANDRIO (simulation ou API) plutôt que par la référence manuelle. */
+    /** L'opérateur est activé : le client peut payer par lui dans l'application. */
     public function estAutomatique(): bool
     {
         return $this->pp_actif && in_array($this->pp_pilote, [self::SIMULATION, self::API], true);

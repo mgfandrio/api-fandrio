@@ -121,7 +121,7 @@ class PasserelleController extends Controller
     public function modifierReglage(Request $request, int $typePaieId): JsonResponse
     {
         $d = $request->validate([
-            'pilote' => 'required|in:manuel,simulation,api',
+            'pilote' => 'required|in:simulation,api',
             'environnement' => 'sometimes|in:test,reel',
             'actif' => 'required|boolean',
             'marchand_numero' => ['nullable', 'string', new TelephoneMalgache],

@@ -14,8 +14,7 @@ class CompagnieDTO
         public string $compAdresse,
         public ?int $compLocalisation = null,
         public array $provincesDesservies = [],
-        public array $modesPaiement = [],
-        public ?int $commSeuilVoyages = null
+        public array $modesPaiement = []
     ) {}
 
     public static function fromRequest(array $data): self
@@ -30,8 +29,7 @@ class CompagnieDTO
             compAdresse: $data['comp_adresse'],
             compLocalisation: $data['comp_localisation'] ?? null,
             provincesDesservies: $data['provinces_desservies'] ?? [],
-            modesPaiement: $data['modes_paiement'] ?? [],
-            commSeuilVoyages: isset($data['comm_seuil_voyages']) ? (int) $data['comm_seuil_voyages'] : null
+            modesPaiement: $data['modes_paiement'] ?? []
         );
     }
 }

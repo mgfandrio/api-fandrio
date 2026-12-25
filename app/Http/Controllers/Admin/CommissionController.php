@@ -3,8 +3,6 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
-use App\Models\Commissions\Commission;
-use App\Models\Commissions\Collecte;
 use App\Models\Compagnies\Compagnie;
 use App\Models\Reservation\Reservation;
 use App\Models\Voyages\Voyage;
@@ -131,20 +129,6 @@ class CommissionController extends Controller
             $nbReservations = (int)(clone $reservationsBase)->count();
             $commissionTotale = round($revenuBrut * $this->tauxCommission, 2);
 
-            // ── Statut des commissions (source de vérité : table collectes) ──
-            // 3 buckets mutuellement exclusifs :
-            //   calculee = dû à échoir (en attente, échéance non dépassée)
-            //   facturee = dû en retard (en attente, échéance dépassée)
-            //   payee    = encaissé (collecte confirmée)
-            $montantCalculee = (float) Collecte::where('coll_statut', Collecte::EN_ATTENTE)
-                ->whereDate('coll_date_prevue', '>=', today())
-                ->sum('coll_montant_commission');
-            $montantFacturee = (float) Collecte::where('coll_statut', Collecte::EN_ATTENTE)
-                ->whereDate('coll_date_prevue', '<', today())
-                ->sum('coll_montant_commission');
-            $montantPayee    = (float) Collecte::where('coll_statut', Collecte::CONFIRMEE)
-                ->sum('coll_montant_commission');
-
             // ── Solde par période ──
             $periodes = [
                 'aujourdhui'    => (clone $reservationsBase)->whereDate('created_at', today()),
@@ -193,19 +177,17 @@ class CommissionController extends Controller
                 ->select(
                     'c.comp_id',
                     'c.comp_nom',
-                    'c.comm_seuil_voyages',
                     DB::raw('SUM(r.montant_total) as brut'),
                     DB::raw('COUNT(r.res_id) as nb_reservations'),
                     DB::raw('SUM(r.nb_voyageurs) as billets')
                 )
-                ->groupBy('c.comp_id', 'c.comp_nom', 'c.comm_seuil_voyages')
+                ->groupBy('c.comp_id', 'c.comp_nom')
                 ->orderByDesc('brut')
                 ->limit(10)
                 ->get()
                 ->map(fn($item) => [
                     'comp_id'              => $item->comp_id,
                     'comp_nom'             => $item->comp_nom,
-                    'seuil_voyages'        => (int)$item->comm_seuil_voyages,
                     'brut'                 => (float)$item->brut,
                     'commission'           => round((float)$item->brut * $this->tauxCommission, 2),
                     'nb_reservations'      => (int)$item->nb_reservations,
@@ -237,16 +219,10 @@ class CommissionController extends Controller
                         'nb_reservations' => $nbReservations,
                         'nb_compagnies'   => Compagnie::active()->count(),
                     ],
-                    'commissions_statut' => [
-                        'calculee' => $montantCalculee,
-                        'facturee' => $montantFacturee,
-                        'payee'    => $montantPayee,
-                    ],
                     'par_periode'          => $parPeriode,
                     'evolution_mensuelle'  => $evolutionMensuelle,
                     'top_compagnies'       => $topCompagnies,
                     'repartition_operateur' => $repartitionOperateur,
-                    'collectes_en_attente' => Collecte::dueAujourdhui()->count(),
                 ]
             ]);
         } catch (\Exception $e) {
@@ -272,21 +248,6 @@ class CommissionController extends Controller
             $nbReservations = (int)(clone $reservationsBase)->count();
             $commissionTotale = round($revenuBrut * $this->tauxCommission, 2);
 
-            // ── Commissions enregistrées pour cette compagnie ──
-            $commissions = Commission::where('comp_id', $compagnieId)
-                ->orderByDesc('comm_periode')
-                ->get()
-                ->map(fn($c) => [
-                    'comm_id'     => $c->comm_id,
-                    'periode'     => $c->comm_periode,
-                    'montant'     => (float)$c->comm_montant,
-                    'taux'        => (float)$c->comm_taux,
-                    'nb_reservations' => $c->nb_reservations,
-                    'statut'      => $c->comm_statut,
-                    'statut_label' => Commission::statutLabel($c->comm_statut),
-                    'date_calcul' => $c->date_calcul?->format('d/m/Y H:i'),
-                ]);
-
             // ── Évolution mensuelle ──
             $evolutionMensuelle = (clone $reservationsBase)
                 ->where('created_at', '>=', now()->subMonths(12))
@@ -311,7 +272,6 @@ class CommissionController extends Controller
                     'compagnie' => [
                         'comp_id'            => $compagnie->comp_id,
                         'comp_nom'           => $compagnie->comp_nom,
-                        'seuil_voyages'      => (int)$compagnie->comm_seuil_voyages,
                     ],
                     'totaux' => [
                         'brut'            => $revenuBrut,
@@ -319,7 +279,6 @@ class CommissionController extends Controller
                         'total_billets'   => $totalBillets,
                         'nb_reservations' => $nbReservations,
                     ],
-                    'commissions'         => $commissions,
                     'evolution_mensuelle' => $evolutionMensuelle,
                 ]
             ]);
@@ -343,28 +302,21 @@ class CommissionController extends Controller
                     'c.comp_id',
                     'c.comp_nom',
                     'c.comp_statut',
-                    'c.comp_suspendu_commission',
-                    'c.comm_seuil_voyages',
                     DB::raw('SUM(r.montant_total) as brut'),
                     DB::raw('COUNT(r.res_id) as nb_reservations'),
                     DB::raw('SUM(r.nb_voyageurs) as billets')
                 )
-                ->groupBy('c.comp_id', 'c.comp_nom', 'c.comp_statut', 'c.comp_suspendu_commission', 'c.comm_seuil_voyages');
+                ->groupBy('c.comp_id', 'c.comp_nom', 'c.comp_statut');
 
             // Filtres
             if ($request->filled('recherche')) {
                 $query->where('c.comp_nom', 'ILIKE', '%' . $request->recherche . '%');
-            }
-            if ($request->boolean('suspendu')) {
-                $query->where('c.comp_suspendu_commission', true);
             }
 
             $compagnies = $query->orderByDesc('brut')->get()->map(fn($item) => [
                 'comp_id'            => $item->comp_id,
                 'comp_nom'           => $item->comp_nom,
                 'comp_statut'        => $item->comp_statut,
-                'suspendu'           => (bool)$item->comp_suspendu_commission,
-                'seuil_voyages'      => (int)$item->comm_seuil_voyages,
                 'brut'               => (float)$item->brut,
                 'commission'         => round((float)$item->brut * $this->tauxCommission, 2),
                 'nb_reservations'    => (int)$item->nb_reservations,
@@ -378,458 +330,5 @@ class CommissionController extends Controller
         } catch (\Exception $e) {
             return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
         }
-    }
-
-    /**
-     * Confirmer la réception de la commission (changer le statut)
-     */
-    public function confirmerReception(Request $request, int $commId): JsonResponse
-    {
-        try {
-            $commission = Commission::findOrFail($commId);
-
-            $request->validate([
-                'statut' => 'required|integer|in:2,3',
-            ]);
-
-            $nouveauStatut = $request->statut;
-
-            // Vérifier la transition valide : 1 → 2, 2 → 3
-            if ($commission->comm_statut >= $nouveauStatut) {
-                return response()->json([
-                    'statut'  => false,
-                    'message' => 'Transition de statut invalide. Statut actuel: ' . Commission::statutLabel($commission->comm_statut),
-                ], 422);
-            }
-
-            $commission->comm_statut = $nouveauStatut;
-            $commission->save();
-
-            return response()->json([
-                'statut'  => true,
-                'message' => 'Commission marquée comme "' . Commission::statutLabel($nouveauStatut) . '".',
-                'data'    => [
-                    'comm_id'      => $commission->comm_id,
-                    'statut'       => $commission->comm_statut,
-                    'statut_label' => Commission::statutLabel($commission->comm_statut),
-                ]
-            ]);
-        } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /**
-     * Nombre de voyages par tranche de commission (réservé à l'admin système).
-     * PATCH /admin/commissions/compagnies/{id}/versement  { seuil }
-     */
-    public function updateVersement(Request $request, int $compagnieId): JsonResponse
-    {
-        try {
-            $compagnie = Compagnie::findOrFail($compagnieId);
-
-            $donnees = $request->validate([
-                'seuil' => 'required|integer|min:1|max:100',
-            ], [], ['seuil' => 'nombre de voyages']);
-
-            $avant = (int) $compagnie->comm_seuil_voyages;
-            $compagnie->comm_seuil_voyages = $donnees['seuil'];
-            $compagnie->save();
-
-            if ($avant !== (int) $compagnie->comm_seuil_voyages) {
-                $this->commissions()->journaliser($compagnie->comp_id, 'parametres',
-                    "Paramètres modifiés : versement tous les {$compagnie->comm_seuil_voyages} voyages (avant : {$avant}).", null, $request->user()->util_id,
-                    \App\Models\Commissions\CollecteJournal::ACTEUR_ADMIN);
-                // Seuil abaissé : des tranches peuvent être dues tout de suite
-                $this->commissions()->genererTranches($compagnie->fresh());
-            }
-
-            return response()->json([
-                'statut'  => true,
-                'message' => 'Paramètres de versement enregistrés.',
-                'data'    => [
-                    'comp_id'           => $compagnie->comp_id,
-                    'comp_nom'          => $compagnie->comp_nom,
-                    'seuil_voyages'     => (int) $compagnie->comm_seuil_voyages,
-                    'commission_active' => $compagnie->comm_actif,
-                ]
-            ]);
-        } catch (\Illuminate\Validation\ValidationException $e) {
-            return response()->json(['statut' => false, 'message' => $e->getMessage(), 'errors' => $e->errors()], 422);
-        } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /**
-     * Vue globale : ce qui est dû (pas encore collecté) et ce qui est déjà dans le portefeuille FANDRIO.
-     * GET /admin/commissions/vue-globale
-     */
-    public function vueGlobale(): JsonResponse
-    {
-        try {
-            return response()->json(['statut' => true, 'data' => $this->commissions()->vueGlobale()]);
-        } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /**
-     * Comptes mobile money de FANDRIO où les compagnies versent la commission.
-     * GET /admin/comptes-fandrio
-     */
-    public function comptesFandrio(): JsonResponse
-    {
-        $types = TypePaiement::where('type_paie_type', 1)->where('type_paie_statut', 1)->orderBy('type_paie_nom')
-            ->get(['type_paie_id', 'type_paie_nom'])
-            ->map(fn ($t) => ['id' => $t->type_paie_id, 'nom' => $t->type_paie_nom]);
-
-        return response()->json(['statut' => true, 'data' => [
-            'comptes'    => $this->commissions()->comptesFandrio(false),
-            'operateurs' => $types,
-        ]]);
-    }
-
-    /**
-     * Enregistre les comptes FANDRIO (un par opérateur).
-     * PUT /admin/comptes-fandrio  { comptes: [{type_paie_id, numero, titulaire, actif}] }
-     */
-    public function enregistrerComptesFandrio(Request $request): JsonResponse
-    {
-        $donnees = $request->validate([
-            'comptes'                => 'present|array|max:10',
-            'comptes.*.type_paie_id' => 'required|integer|distinct|exists:types_paiement,type_paie_id',
-            'comptes.*.numero'       => ['required', 'string', new \App\Rules\TelephoneMalgache],
-            'comptes.*.titulaire'    => 'required|string|min:2|max:100',
-            'comptes.*.actif'        => 'sometimes|boolean',
-        ], [], [
-            'comptes.*.numero' => 'numéro', 'comptes.*.titulaire' => 'nom du titulaire', 'comptes.*.type_paie_id' => 'opérateur',
-        ]);
-
-        DB::transaction(function () use ($donnees) {
-            $ids = collect($donnees['comptes'])->pluck('type_paie_id')->all();
-            DB::table('fandrio_app.plateforme_comptes')->whereNotIn('type_paie_id', $ids ?: [0])->delete();
-            foreach ($donnees['comptes'] as $c) {
-                DB::table('fandrio_app.plateforme_comptes')->updateOrInsert(
-                    ['type_paie_id' => $c['type_paie_id']],
-                    [
-                        'pc_numero'    => \App\Rules\TelephoneMalgache::nettoyer($c['numero']),
-                        'pc_titulaire' => trim($c['titulaire']),
-                        'pc_actif'     => $c['actif'] ?? true,
-                        'updated_at'   => now(),
-                    ]
-                );
-            }
-        });
-
-        return response()->json(['statut' => true, 'message' => 'Comptes FANDRIO enregistrés.', 'data' => [
-            'comptes' => $this->commissions()->comptesFandrio(false),
-        ]]);
-    }
-
-    /**
-     * Activer/Désactiver la commission pour une compagnie
-     */
-    public function toggleCommission(Request $request, int $compagnieId): JsonResponse
-    {
-        try {
-            $compagnie = Compagnie::findOrFail($compagnieId);
-
-            $request->validate([
-                'actif' => 'required|boolean',
-            ]);
-
-            $compagnie->comm_actif = $request->actif;
-            $compagnie->save();
-
-            $etat = $request->actif ? 'activée' : 'désactivée';
-
-            return response()->json([
-                'statut'  => true,
-                'message' => "Commission {$etat} pour {$compagnie->comp_nom}.",
-                'data'    => [
-                    'comp_id'           => $compagnie->comp_id,
-                    'comp_nom'          => $compagnie->comp_nom,
-                    'commission_active' => $compagnie->comm_actif,
-                ]
-            ]);
-        } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /**
-     * Liste des collectes (avec filtres)
-     */
-    public function listeCollectes(Request $request): JsonResponse
-    {
-        try {
-            $query = Collecte::with('compagnie')
-                ->orderByDesc('coll_date_prevue');
-
-            if ($request->filled('statut')) {
-                $query->where('coll_statut', $request->statut);
-            }
-            if ($request->filled('comp_id')) {
-                $query->where('comp_id', $request->comp_id);
-            }
-            if ($request->filled('dues')) {
-                $query->where('coll_date_prevue', '<=', today())
-                      ->where('coll_statut', Collecte::EN_ATTENTE);
-            }
-            // Non versées depuis 7 jours ou plus (averties ou suspendues)
-            if ($request->boolean('en_retard')) {
-                $query->where('coll_statut', Collecte::EN_ATTENTE)
-                      ->where('coll_date_prevue', '<=', today()->subDays(\App\Services\Commission\CommissionService::AVERTISSEMENT_JOURS));
-            }
-
-            $collectes = $query->paginate($request->get('per_page', 20));
-
-            $data = $collectes->getCollection()->map(fn($c) => $this->formaterCollecte($c));
-
-            return response()->json([
-                'statut' => true,
-                'data'   => [
-                    'collectes' => $data,
-                    'pagination' => [
-                        'total'        => $collectes->total(),
-                        'current_page' => $collectes->currentPage(),
-                        'last_page'    => $collectes->lastPage(),
-                        'per_page'     => $collectes->perPage(),
-                    ],
-                ]
-            ]);
-        } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /**
-     * Détail d'une collecte (facture)
-     */
-    public function detailCollecte(int $collecteId): JsonResponse
-    {
-        try {
-            $collecte = Collecte::with(['compagnie', 'confirmePar', 'initiePar'])->findOrFail($collecteId);
-
-            $data = $this->formaterCollecte($collecte);
-            $data['voyages'] = $this->voyagesDeTranche($collecte);
-            $data['journal'] = \App\Models\Commissions\CollecteJournal::with('utilisateur:util_id,util_nom,util_prenom')
-                ->where('coll_id', $collecte->coll_id)->orderByDesc('created_at')->get()
-                ->map(fn($j) => $j->enTableau())->all();
-
-            // Ajouter les détails de facturation
-            $data['compagnie_detail'] = [
-                'nom'     => $collecte->compagnie->comp_nom,
-                'nif'     => $collecte->compagnie->comp_nif,
-                'stat'    => $collecte->compagnie->comp_stat,
-                'email'   => $collecte->compagnie->comp_email,
-                'phone'   => $collecte->compagnie->comp_phone,
-                'adresse' => $collecte->compagnie->comp_adresse,
-            ];
-
-            if ($collecte->confirmePar) {
-                $data['confirme_par_detail'] = [
-                    'nom'    => $collecte->confirmePar->util_nom,
-                    'prenom' => $collecte->confirmePar->util_prenom,
-                ];
-            }
-
-            return response()->json(['statut' => true, 'data' => $data]);
-        } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /**
-     * Confirmer une collecte : versement déclaré par la compagnie et vérifié,
-     * ou argent reçu en dehors de l'application.
-     */
-    public function confirmerCollecte(Request $request, int $collecteId): JsonResponse
-    {
-        try {
-            $collecte = Collecte::with('compagnie')->findOrFail($collecteId);
-
-            if ((int) $collecte->coll_statut === Collecte::CONFIRMEE) {
-                return response()->json([
-                    'statut'  => false,
-                    'message' => 'Ce versement a déjà été confirmé.'
-                ], 422);
-            }
-
-            $this->commissions()->marquerCollecteReglee($collecte, (int) $request->user()->util_id);
-
-            return response()->json([
-                'statut'  => true,
-                'message' => 'Versement confirmé. La compagnie a été prévenue.',
-                'data'    => $this->formaterCollecte($collecte->fresh()->load('compagnie')),
-            ]);
-        } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /**
-     * Versement déclaré introuvable : la tranche redevient « à verser ».
-     * POST /admin/commissions/collectes/{id}/refuser  { motif }
-     */
-    public function refuserCollecte(Request $request, int $collecteId): JsonResponse
-    {
-        $donnees = $request->validate(['motif' => 'required|string|min:3|max:300'], [], ['motif' => 'motif']);
-        try {
-            $collecte = Collecte::with('compagnie')->findOrFail($collecteId);
-            $this->commissions()->refuserVersement($collecte, trim($donnees['motif']), (int) $request->user()->util_id);
-
-            return response()->json([
-                'statut'  => true,
-                'message' => 'Versement refusé. La compagnie a été prévenue.',
-                'data'    => $this->formaterCollecte($collecte->fresh()->load('compagnie')),
-            ]);
-        } catch (\RuntimeException $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 422);
-        } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /**
-     * Relancer la compagnie pour une collecte non payée (en attente ou en retard).
-     * POST /admin/commissions/collectes/{collecteId}/relancer
-     * Une relance au plus toutes les 12 heures par collecte.
-     */
-    public function relancerCollecte(int $collecteId): JsonResponse
-    {
-        try {
-            $collecte = Collecte::with('compagnie')->findOrFail($collecteId);
-
-            if ((int) $collecte->coll_statut !== Collecte::EN_ATTENTE) {
-                return response()->json(['statut' => false, 'message' => (int) $collecte->coll_statut === Collecte::DECLAREE
-                    ? 'La compagnie a déjà déclaré ce versement : vérifiez-le.' : 'Cette collecte est déjà payée.'], 422);
-            }
-
-            $cle = "relance_collecte_{$collecteId}";
-            if (\Illuminate\Support\Facades\Cache::has($cle)) {
-                return response()->json(['statut' => false, 'message' => 'La compagnie a déjà été relancée il y a moins de 12 heures.'], 429);
-            }
-
-            $admins = Utilisateur::where('comp_id', $collecte->comp_id)
-                ->where('util_role', 2)
-                ->where('util_statut', 1)
-                ->get();
-            if ($admins->isEmpty()) {
-                return response()->json(['statut' => false, 'message' => 'Aucun administrateur actif à prévenir pour cette compagnie.'], 422);
-            }
-
-            $service  = $this->commissions();
-            $montant  = $service->ariary($collecte->coll_montant_commission);
-            $jours    = \App\Services\Commission\CommissionService::joursEcoules($collecte);
-            $nbAdmins = $service->notifierAdmins($collecte->comp_id, 'Rappel de FANDRIO : commission à verser',
-                "La commission de {$montant} ({$collecte->coll_nb_voyages} voyage(s)) est à verser"
-                . ($jours > 0 ? " depuis {$jours} jour" . ($jours > 1 ? 's' : '') : '') . '. Versez-la depuis Portefeuille.');
-            $service->journaliser($collecte->comp_id, 'relance', "Relance envoyée par FANDRIO : {$montant} à verser.",
-                $collecte->coll_id, request()->user()?->util_id, \App\Models\Commissions\CollecteJournal::ACTEUR_ADMIN);
-
-            \Illuminate\Support\Facades\Cache::put($cle, now()->toIso8601String(), now()->addHours(12));
-
-            return response()->json([
-                'statut'  => true,
-                'message' => $nbAdmins > 1
-                    ? "Relance envoyée aux {$nbAdmins} administrateurs de la compagnie."
-                    : 'Relance envoyée à la compagnie.',
-            ]);
-        } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /**
-     * Collectes en attente (rappels pour l'admin)
-     */
-    public function collectesDues(): JsonResponse
-    {
-        try {
-            $collectes = Collecte::with('compagnie')
-                ->dueAujourdhui()
-                ->orderBy('coll_date_prevue')
-                ->get()
-                ->map(fn($c) => $this->formaterCollecte($c));
-
-            return response()->json([
-                'statut' => true,
-                'data'   => ['collectes' => $collectes, 'total' => $collectes->count()]
-            ]);
-        } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /**
-     * Historique des collectes pour une compagnie
-     */
-    public function historiqueCollectes(int $compagnieId): JsonResponse
-    {
-        try {
-            $compagnie = Compagnie::findOrFail($compagnieId);
-
-            $collectes = Collecte::with(['initiePar', 'confirmePar'])->where('comp_id', $compagnieId)
-                ->orderByDesc('coll_date_prevue')
-                ->get()
-                ->map(fn($c) => $this->formaterCollecte($c));
-
-            return response()->json([
-                'statut' => true,
-                'data'   => [
-                    'collectes'       => $collectes,
-                    'parametres'      => [
-                        'seuil_voyages'  => (int) $compagnie->comm_seuil_voyages,
-                        'suspendu'       => (bool) $compagnie->comp_suspendu_commission,
-                    ],
-                    'tranche_en_cours' => $this->commissions()->trancheEnCours($compagnie),
-                    'journal'         => $this->commissions()->journal($compagnie->comp_id, 100),
-                ]
-            ]);
-        } catch (\Exception $e) {
-            return response()->json(['statut' => false, 'message' => $this->messageErreur($e)], 500);
-        }
-    }
-
-    /** Format commun d'une tranche (source unique : CommissionService). */
-    private function formaterCollecte(Collecte $collecte): array
-    {
-        return $this->commissions()->formater($collecte);
-    }
-
-    private function commissions(): \App\Services\Commission\CommissionService
-    {
-        return app(\App\Services\Commission\CommissionService::class);
-    }
-
-    /** Voyages comptés dans une tranche, avec leur commission. */
-    private function voyagesDeTranche(Collecte $collecte): array
-    {
-        return DB::table('fandrio_app.voyages as v')
-            ->join('fandrio_app.trajets as t', 't.traj_id', '=', 'v.traj_id')
-            ->join('fandrio_app.provinces as pd', 'pd.pro_id', '=', 't.pro_depart')
-            ->join('fandrio_app.provinces as pa', 'pa.pro_id', '=', 't.pro_arrivee')
-            ->leftJoin('fandrio_app.reservations as r', function ($j) use ($collecte) {
-                $j->on('r.voyage_id', '=', 'v.voyage_id')->where('r.coll_id', '=', $collecte->coll_id);
-            })
-            ->where('v.coll_id', $collecte->coll_id)
-            ->groupBy('v.voyage_id', 'v.voyage_date', 'v.voyage_heure_depart', 'pd.pro_nom', 'pa.pro_nom')
-            ->orderBy('v.voyage_date')->orderBy('v.voyage_heure_depart')
-            ->get([
-                'v.voyage_id', 'v.voyage_date', 'v.voyage_heure_depart',
-                'pd.pro_nom as depart', 'pa.pro_nom as arrivee',
-                DB::raw('COALESCE(SUM(r.nb_voyageurs), 0) as billets'),
-                DB::raw('COALESCE(SUM(r.res_commission), 0) as commission'),
-            ])
-            ->map(fn($v) => [
-                'voyage_id'  => $v->voyage_id,
-                'date'       => \Carbon\Carbon::parse($v->voyage_date)->format('d/m/Y'),
-                'heure'      => substr((string) $v->voyage_heure_depart, 0, 5),
-                'trajet'     => $v->depart . ' → ' . $v->arrivee,
-                'billets'    => (int) $v->billets,
-                'commission' => (float) $v->commission,
-            ])->all();
     }
 }

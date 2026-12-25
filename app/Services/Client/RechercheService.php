@@ -39,8 +39,7 @@ class RechercheService
         ->whereRaw('places_disponibles > places_reservees') // Places disponibles
         ->join('fandrio_app.trajets as t', 'voyages.traj_id', '=', 't.traj_id')
         ->join('fandrio_app.compagnies as c', 't.comp_id', '=', 'c.comp_id')
-        ->where('c.comp_statut', 1) // Compagnies actives
-        ->where('c.comp_suspendu_commission', false); // Exclure les compagnies suspendues (commission impayée)
+        ->where('c.comp_statut', 1); // Compagnies actives
 
         // Appliquer les filtres
         $this->appliquerFiltres($query, $criteres);
@@ -201,8 +200,7 @@ class RechercheService
             $q->where('pro_arrivee', $provinceArriveeId);
         })
         ->whereHas('trajet.compagnie', function($q) {
-            $q->where('comp_statut', 1)
-              ->where('comp_suspendu_commission', false); // Exclure compagnies inactives/suspendues
+            $q->where('comp_statut', 1); // Compagnies actives
         })
         ->where('voyage_date', '>=', now()->toDateString())
         ->ouvertsEnLigne()
@@ -351,18 +349,8 @@ class RechercheService
                 'nom' => $compagnie->comp_nom,
                 'logo' => $compagnie->comp_logo,
                 'note' => null, // À implémenter avec un système de notation
-                // Mobile money uniquement : le paiement en espèces n'est plus proposé dans l'application
-                'modes_paiement' => $compagnie->modesPaiement->where('type_paie_type', 1)->values()->map(function($mode) use ($compagnie, $passerelle) {
-                    return [
-                        'type_paie_id' => $mode->type_paie_id,
-                        'nom_paie' => $mode->type_paie_nom,
-                        'type_paie' => $mode->type_paie_type == 1 ? 'mobile_money' : 'cash',
-                        'numero' => $mode->pivot->comp_paie_numero ?? null,
-                        'titulaire' => $mode->pivot->comp_paie_titulaire ?? null,
-                        // true : paiement direct dans l'application (FANDRIO encaisse) ; false : référence du SMS
-                        'automatique' => $passerelle->estAutomatique((int) $compagnie->comp_id, (int) $mode->type_paie_id),
-                    ];
-                }),
+                // Opérateurs payables dans l'application (compte marchand FANDRIO)
+                'modes_paiement' => $passerelle->modesClient($compagnie),
             ],
             'voiture' => [
                 'matricule' => $voiture->voit_matricule,
@@ -405,16 +393,7 @@ class RechercheService
 
         // Modes de paiements acceptés par la compagnie
         $passerelle = $this->passerelle();
-        $formatted['compagnie']['modes_paiement'] = $compagnie->modesPaiement->where('type_paie_type', 1)->values()->map(function($mode) use ($compagnie, $passerelle) {
-            return [
-                'type_paie_id' => $mode->type_paie_id,
-                'nom_paie' => $mode->type_paie_nom,
-                'type_paie' => $mode->type_paie_type == 1 ? 'mobile_money' : 'cash',
-                'numero' => $mode->pivot->comp_paie_numero ?? null,
-                'titulaire' => $mode->pivot->comp_paie_titulaire ?? null,
-                'automatique' => $passerelle->estAutomatique((int) $compagnie->comp_id, (int) $mode->type_paie_id),
-            ];
-        });
+        $formatted['compagnie']['modes_paiement'] = $passerelle->modesClient($compagnie);
 
         return $formatted;
     }

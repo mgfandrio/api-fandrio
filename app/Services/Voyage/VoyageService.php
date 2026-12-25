@@ -516,7 +516,7 @@ class VoyageService
                 $plusGrandSiege = (int) DB::table('fandrio_app.reservation_voyageurs as rv')
                     ->join('fandrio_app.reservations as r', 'r.res_id', '=', 'rv.res_id')
                     ->where('r.voyage_id', $voyage->voyage_id)
-                    ->whereIn('r.res_statut', [1, 2, 3])
+                    ->whereIn('r.res_statut', [1, 2])
                     ->max('rv.place_numero');
                 $placesPlan = $voiture->planSiege?->getNombreTotalSieges() ?? $voiture->voit_places;
                 if ($plusGrandSiege > $placesPlan) {
@@ -586,7 +586,7 @@ class VoyageService
 
             // 1. Récupérer les réservations actives avant changement (pour notifier les clients)
             $reservationsActives = Reservation::where('voyage_id', $voyageId)
-                ->whereIn('res_statut', [1, 2, 3])
+                ->whereIn('res_statut', [1, 2])
                 ->get();
 
             // 2. Annuler les réservations + ouvrir un remboursement pour celles déjà payées

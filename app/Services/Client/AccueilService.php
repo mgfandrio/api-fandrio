@@ -11,6 +11,13 @@ use Illuminate\Support\Facades\DB;
 
 class AccueilService
 {
+    private ?\App\Services\Paiement\Passerelle\PasserelleService $passerelleService = null;
+
+    private function passerelle(): \App\Services\Paiement\Passerelle\PasserelleService
+    {
+        return $this->passerelleService ??= app(\App\Services\Paiement\Passerelle\PasserelleService::class);
+    }
+
     /**
      * Durée du cache : 15 minutes
      */
@@ -21,7 +28,7 @@ class AccueilService
      * Priorise le contenu selon la géolocalisation du client.
      * Rotation toutes les 2h si pas de géolocalisation.
      */
-    public function getDonneesAccueil(?float $latitude = null, ?float $longitude = null, int $page = 1): array
+    public function getDonneesAccueil(?float $latitude = null, ?float $longitude = null, int $page = 1, string $graine = ''): array
     {
         $provinceProche = null;
 
@@ -29,18 +36,21 @@ class AccueilService
             $provinceProche = $this->trouverProvinceProche($latitude, $longitude);
         }
 
-        $fil = $this->getVoyagesPage($provinceProche, max(1, $page));
+        $fil = $this->getVoyagesPage($provinceProche, max(1, $page), 10, $graine);
 
         // Pages suivantes : seulement la suite du fil
         if ($page > 1) {
             return $fil;
         }
 
-        $slot = $this->getRotationSlot();
-        $cleCompagnies = 'accueil_compagnies:' . self::version() . ':' . ($provinceProche?->pro_id ?? 'aucune') . ':' . $slot;
+        $cleCompagnies = 'accueil_compagnies:' . self::version() . ':' . ($provinceProche?->pro_id ?? 'aucune');
+        $compagnies = Cache::remember($cleCompagnies, self::CACHE_DURATION, fn () => $this->getCompagnies($provinceProche));
+        // Ordre propre au client : par palier (province), puis tirage qui lui est propre
+        usort($compagnies, fn($a, $b) => [$a['palier'], $this->tirage($a['id'], $graine)] <=> [$b['palier'], $this->tirage($b['id'], $graine)]);
+        $compagnies = array_map(function ($c) { unset($c['palier']); return $c; }, array_slice($compagnies, 0, 10));
 
         return [
-            'compagnies' => Cache::remember($cleCompagnies, self::CACHE_DURATION, fn () => $this->getCompagnies($provinceProche)),
+            'compagnies' => $compagnies,
             'voyages'    => $fil['voyages'],
             'pagination' => $fil['pagination'],
             'province_detectee' => $provinceProche ? [
@@ -94,22 +104,28 @@ class AccueilService
     }
 
     /**
+     * Rang tiré au sort d'une compagnie pour un client donné.
+     * Chaque client a son propre ordre (graine de son appareil), qui change toutes les 2 h :
+     * à tout moment, chaque compagnie est en tête chez une part égale des clients.
+     */
+    private function tirage(int $compId, string $graine): int
+    {
+        return (int) hexdec(substr(md5($this->getRotationSlot() . ':' . $graine . ':' . $compId), 0, 12));
+    }
+
+    /**
      * Récupère les compagnies pour l'accueil.
-     * - Si province connue : compagnies de cette province en premier, puis les autres
-     * - Sinon : ordre aléatoire stable par slot de 2h
+     * - Si province connue : compagnies de cette province en premier (palier 0), puis celles
+     *   qui la desservent (1), puis les autres (2)
+     * - L'ordre à l'intérieur d'un palier est tiré pour chaque client (voir tirage())
      */
     private function getCompagnies(?Province $provinceProche): array
     {
-        $slot = $this->getRotationSlot();
-
         $query = Compagnie::with(['localisation'])
-            ->where('comp_statut', 1)
-            ->where('comp_suspendu_commission', false); // Exclure compagnies suspendues (commission impayée)
+            ->where('comp_statut', 1);
 
         if ($provinceProche) {
-            // Compagnies localisées dans la province du client en premier,
-            // puis celles qui desservent cette province, puis les autres
-            $query->orderByRaw("
+            $query->select('*')->selectRaw("
                 CASE
                     WHEN comp_localisation = ? THEN 0
                     WHEN comp_id IN (
@@ -117,20 +133,13 @@ class AccueilService
                         WHERE pro_id = ? AND comp_pro_statut = 1
                     ) THEN 1
                     ELSE 2
-                END ASC
+                END AS palier
             ", [$provinceProche->pro_id, $provinceProche->pro_id]);
-
-            // Rotation au sein de chaque groupe
-            $query->orderByRaw("hashint4extended(comp_id, ?)", [$slot]);
-        } else {
-            // Pas de localisation — rotation pure toutes les 2h
-            $query->orderByRaw("hashint4extended(comp_id, ?)", [$slot]);
         }
 
-        $compagnies = $query->limit(10)->get();
-
-        return $compagnies->map(function (Compagnie $compagnie) {
+        return $query->get()->map(function (Compagnie $compagnie) {
             return [
+                'palier'       => (int) ($compagnie->palier ?? 0),
                 'id'           => $compagnie->comp_id,
                 'nom'          => $compagnie->comp_nom,
                 'logo'         => $compagnie->comp_logo,
@@ -147,28 +156,105 @@ class AccueilService
     /**
      * Fil des voyages de l'accueil, paginé (défilement infini côté app).
      *
-     * Une carte du fil = un trajet à une date. Si la compagnie programme
-     * plusieurs départs ce jour-là (matin, soir…), ils sont regroupés dans
-     * `departs` et le client choisit son heure avant de réserver.
+     * Une carte = un trajet à une date (plusieurs départs le même jour sont
+     * regroupés dans `departs`, le client choisit son heure).
      *
-     * Ordre des cartes :
-     *  1. avec géolocalisation : départ de la province du client, puis arrivée
-     *     vers cette province, puis le reste ;
-     *  2. diversité : la prochaine date de CHAQUE trajet passe avant la date
-     *     suivante d'un même trajet ;
-     *  3. ordre aléatoire stable (rotation toutes les 2 h).
+     * UNE SEULE CARTE PAR COMPAGNIE, pour ne pas encombrer l'accueil :
+     *  - la carte montrée est le voyage le plus pertinent de la compagnie :
+     *    départ de la province du client, puis arrivée vers elle, puis le reste ;
+     *    à pertinence égale, le plus proche dans le temps ;
+     *  - `autres_voyages` compte ses autres cartes (bouton « Voir les autres voyages ») ;
+     *  - les compagnies sont classées par pertinence, puis dans un ordre tiré
+     *    au sort pour chaque client (tirage()) : toutes ont la même visibilité.
      *
-     * Seule la liste ordonnée des cartes est mise en cache (5 min au plus,
-     * invalidée dès qu'un voyage ou une compagnie change) ; le détail est lu
-     * en direct, avec les places et l'état actuels.
+     * Seule la liste des cartes est mise en cache (5 min au plus, invalidée dès
+     * qu'un voyage ou une compagnie change) ; le détail est lu en direct.
      */
-    public function getVoyagesPage(?Province $provinceProche, int $page = 1, int $parPage = 10): array
+    public function getVoyagesPage(?Province $provinceProche, int $page = 1, int $parPage = 10, string $graine = ''): array
     {
         $parPage = max(1, min($parPage, 30));
-        $groupes = $this->getOrdreVoyages($provinceProche);
-        $total = count($groupes);
-        $tranche = array_slice($groupes, ($page - 1) * $parPage, $parPage);
+        $fil = $this->filParCompagnie($provinceProche, $graine);
+        $total = count($fil);
+        $tranche = array_slice($fil, ($page - 1) * $parPage, $parPage);
+        $autres = array_column($tranche, 'autres', 'cle');
+        $cartes = array_map(function ($carte) use ($autres) {
+            $carte['autres_voyages'] = $autres[$carte['cle']] ?? 0;
+            unset($carte['cle']);
+            return $carte;
+        }, $this->chargerCartes(array_column($tranche, 'cle')));
 
+        return [
+            'voyages' => $cartes,
+            'pagination' => [
+                'page' => $page,
+                'par_page' => $parPage,
+                'total' => $total,
+                'a_suivre' => $page * $parPage < $total,
+            ],
+        ];
+    }
+
+    /**
+     * Les autres voyages d'une compagnie (tous sauf la carte montrée dans le fil),
+     * du plus pertinent au moins pertinent.
+     */
+    public function getAutresVoyagesCompagnie(?float $latitude, ?float $longitude, int $compId, int $page = 1, int $parPage = 20): array
+    {
+        $provinceProche = ($latitude !== null && $longitude !== null) ? $this->trouverProvinceProche($latitude, $longitude) : null;
+        $groupes = array_values(array_filter($this->getGroupesVoyages($provinceProche), fn($g) => $g['comp'] === $compId));
+        usort($groupes, fn($a, $b) => self::comparerPertinence($a, $b));
+        $autres = array_slice($groupes, 1); // la première est déjà la carte du fil
+        $total = count($autres);
+        $tranche = array_slice($autres, ($page - 1) * $parPage, $parPage);
+        $cartes = array_map(function ($carte) { unset($carte['cle']); return $carte; }, $this->chargerCartes(array_column($tranche, 'cle')));
+
+        return [
+            'compagnie' => Compagnie::where('comp_id', $compId)->value('comp_nom'),
+            'voyages' => $cartes,
+            'pagination' => [
+                'page' => $page,
+                'par_page' => $parPage,
+                'total' => $total,
+                'a_suivre' => $page * $parPage < $total,
+            ],
+        ];
+    }
+
+    /** Pertinence d'une carte : palier (province du client), puis date, puis premier départ. */
+    private static function comparerPertinence(array $a, array $b): int
+    {
+        return [$a['palier'], $a['date'], $a['heure']] <=> [$b['palier'], $b['date'], $b['heure']];
+    }
+
+    /**
+     * Fil de l'accueil : la meilleure carte de chaque compagnie, compagnies classées
+     * par pertinence puis dans l'ordre tiré pour ce client.
+     *
+     * @return array<int, array{cle: string, comp: int, autres: int}>
+     */
+    private function filParCompagnie(?Province $provinceProche, string $graine): array
+    {
+        $parCompagnie = [];
+        foreach ($this->getGroupesVoyages($provinceProche) as $g) {
+            $parCompagnie[$g['comp']][] = $g;
+        }
+
+        $fil = [];
+        foreach ($parCompagnie as $comp => $groupes) {
+            usort($groupes, fn($a, $b) => self::comparerPertinence($a, $b));
+            $fil[] = ['cle' => $groupes[0]['cle'], 'comp' => $comp, 'palier' => $groupes[0]['palier'], 'autres' => count($groupes) - 1];
+        }
+        usort($fil, fn($a, $b) => [$a['palier'], $this->tirage($a['comp'], $graine)] <=> [$b['palier'], $this->tirage($b['comp'], $graine)]);
+
+        return $fil;
+    }
+
+    /**
+     * Charge les cartes « traj_id|date » demandées, dans cet ordre, avec places et état actuels.
+     * Une carte dont tous les départs sont devenus complets / en pause entre-temps est omise.
+     */
+    private function chargerCartes(array $tranche): array
+    {
         $cartes = [];
         if (!empty($tranche)) {
             $paires = array_map(fn($g) => explode('|', $g), $tranche);
@@ -192,19 +278,12 @@ class AccueilService
                 }
                 $carte = $this->formaterVoyage($departs->first());
                 $carte['departs'] = $departs->map(fn(Voyage $v) => $this->formaterDepart($v))->values()->all();
+                $carte['cle'] = $cle;
                 $cartes[] = $carte;
             }
         }
 
-        return [
-            'voyages' => $cartes,
-            'pagination' => [
-                'page' => $page,
-                'par_page' => $parPage,
-                'total' => $total,
-                'a_suivre' => $page * $parPage < $total,
-            ],
-        ];
+        return $cartes;
     }
 
     /** Un départ d'une carte du fil (ce qui change d'une heure à l'autre). */
@@ -245,39 +324,37 @@ class AccueilService
             })
             ->whereRaw('voyages.places_disponibles > voyages.places_reservees')
             ->where('c.comp_statut', 1)
-            ->where('c.comp_suspendu_commission', false) // compagnies suspendues (commission impayée) exclues
             ->select('voyages.*');
     }
 
-    /** Liste ordonnée des cartes du fil, « traj_id|date » (mise en cache). */
-    private function getOrdreVoyages(?Province $provinceProche): array
+    /**
+     * Toutes les cartes réservables (une par trajet et par date), avec leur compagnie,
+     * leur palier de pertinence pour la province du client, la date et le premier départ.
+     * Mise en cache 5 min (invalidée dès qu'un voyage ou une compagnie change).
+     *
+     * @return array<int, array{cle: string, comp: int, palier: int, date: string, heure: string}>
+     */
+    private function getGroupesVoyages(?Province $provinceProche): array
     {
-        $slot = $this->getRotationSlot();
-        $cle = 'accueil_ordre:' . self::version() . ':' . ($provinceProche?->pro_id ?? 'aucune') . ':' . $slot;
+        $cle = 'accueil_groupes:' . self::version() . ':' . ($provinceProche?->pro_id ?? 'aucune');
 
-        return Cache::remember($cle, 300, function () use ($provinceProche, $slot) {
-            // Une ligne par trajet et par date
-            $groupes = $this->voyagesVisibles()
+        return Cache::remember($cle, 300, function () use ($provinceProche) {
+            $pro = $provinceProche?->pro_id ?? 0;
+            return $this->voyagesVisibles()
                 ->reorder()
-                ->select('voyages.traj_id', 'voyages.voyage_date', 't.pro_depart', 't.pro_arrivee')
-                ->selectRaw('MIN(voyages.voyage_id) AS id_ref')
-                ->groupBy('voyages.traj_id', 'voyages.voyage_date', 't.pro_depart', 't.pro_arrivee');
-
-            $base = DB::query()->fromSub($groupes, 'g')
-                ->select('g.*')
-                ->selectRaw('ROW_NUMBER() OVER (PARTITION BY g.traj_id ORDER BY g.voyage_date) AS rang');
-
-            $query = DB::query()->fromSub($base, 'x')->select('x.traj_id', 'x.voyage_date');
-            if ($provinceProche) {
-                $query->orderByRaw(
-                    'CASE WHEN x.pro_depart = ? THEN 0 WHEN x.pro_arrivee = ? THEN 1 ELSE 2 END',
-                    [$provinceProche->pro_id, $provinceProche->pro_id]
-                );
-            }
-            $query->orderBy('x.rang')->orderByRaw('hashint4extended(x.id_ref, ?)', [$slot]);
-
-            return $query->limit(500)->get()
-                ->map(fn($g) => (int) $g->traj_id . '|' . substr((string) $g->voyage_date, 0, 10))
+                ->select('voyages.traj_id', 'voyages.voyage_date', 't.comp_id')
+                ->selectRaw('MIN(voyages.voyage_heure_depart) AS heure')
+                ->selectRaw('CASE WHEN t.pro_depart = ? THEN 0 WHEN t.pro_arrivee = ? THEN 1 ELSE 2 END AS palier', [$pro, $pro])
+                ->groupBy('voyages.traj_id', 'voyages.voyage_date', 't.comp_id', 't.pro_depart', 't.pro_arrivee')
+                ->limit(5000)
+                ->get()
+                ->map(fn($g) => [
+                    'cle' => (int) $g->traj_id . '|' . substr((string) $g->voyage_date, 0, 10),
+                    'comp' => (int) $g->comp_id,
+                    'palier' => $provinceProche ? (int) $g->palier : 0,
+                    'date' => substr((string) $g->voyage_date, 0, 10),
+                    'heure' => (string) $g->heure,
+                ])
                 ->all();
         });
     }
@@ -330,16 +407,8 @@ class AccueilService
                 'id'   => $compagnie->comp_id,
                 'nom'  => $compagnie->comp_nom,
                 'logo' => $compagnie->comp_logo,
-                // Mobile money uniquement : le paiement en espèces n'est plus proposé dans l'application
-                'modes_paiement' => $compagnie->modesPaiement->where('type_paie_type', 1)->values()->map(function($mode) {
-                    return [
-                        'type_paie_id' => $mode->type_paie_id,
-                        'nom_paie' => $mode->type_paie_nom,
-                        'type_paie' => $mode->type_paie_type == 1 ? 'mobile_money' : 'cash',
-                        'numero' => $mode->pivot->comp_paie_numero ?? null,
-                        'titulaire' => $mode->pivot->comp_paie_titulaire ?? null,
-                    ];
-                }),
+                // Opérateurs payables dans l'application (compte marchand FANDRIO)
+                'modes_paiement' => $this->passerelle()->modesClient($compagnie),
             ],
             'voiture' => $voiture ? [
                 'matricule' => $voiture->voit_matricule,

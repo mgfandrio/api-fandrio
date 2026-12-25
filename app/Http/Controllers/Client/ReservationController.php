@@ -377,13 +377,15 @@ class ReservationController extends Controller
 
             // Le moyen choisi doit être un compte mobile money actif de la compagnie
             $compId = $reservation->voyage->trajet->comp_id;
-            $moyenValide = DB::table('fandrio_app.compagnie_paiements')
-                ->where('comp_id', $compId)
-                ->where('type_paie_id', (int) $request->type_paie_id)
-                ->where('comp_paie_statut', 1)
+            $moyenValide = DB::table('fandrio_app.compagnie_paiements as cp')
+                ->join('fandrio_app.types_paiement as tp', 'tp.type_paie_id', '=', 'cp.type_paie_id')
+                ->where('cp.comp_id', $compId)
+                ->where('cp.type_paie_id', (int) $request->type_paie_id)
+                ->where('cp.comp_paie_statut', 1)
+                ->where('tp.type_paie_type', 1) // mobile money seulement : plus d'espèces dans l'application
                 ->exists();
             if (!$moyenValide) {
-                return response()->json(['statut' => false, 'message' => 'Choisissez un des numéros de paiement de la compagnie.'], 422);
+                return response()->json(['statut' => false, 'message' => 'Choisissez un opérateur mobile money proposé par la compagnie.'], 422);
             }
             if (app(\App\Services\Paiement\Passerelle\PasserelleService::class)->estAutomatique((int) $compId, (int) $request->type_paie_id)) {
                 return response()->json(['statut' => false, 'message' => 'Ce moyen de paiement se règle directement dans l’application : touchez « Payer ».', 'code' => 'paiement_automatique'], 422);

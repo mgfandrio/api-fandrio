@@ -330,7 +330,8 @@ class AccueilService
                 'id'   => $compagnie->comp_id,
                 'nom'  => $compagnie->comp_nom,
                 'logo' => $compagnie->comp_logo,
-                'modes_paiement' => $compagnie->modesPaiement->map(function($mode) {
+                // Mobile money uniquement : le paiement en espèces n'est plus proposé dans l'application
+                'modes_paiement' => $compagnie->modesPaiement->where('type_paie_type', 1)->values()->map(function($mode) {
                     return [
                         'type_paie_id' => $mode->type_paie_id,
                         'nom_paie' => $mode->type_paie_nom,

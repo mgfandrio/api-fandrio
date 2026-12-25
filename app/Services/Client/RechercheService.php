@@ -351,7 +351,8 @@ class RechercheService
                 'nom' => $compagnie->comp_nom,
                 'logo' => $compagnie->comp_logo,
                 'note' => null, // À implémenter avec un système de notation
-                'modes_paiement' => $compagnie->modesPaiement->map(function($mode) use ($compagnie, $passerelle) {
+                // Mobile money uniquement : le paiement en espèces n'est plus proposé dans l'application
+                'modes_paiement' => $compagnie->modesPaiement->where('type_paie_type', 1)->values()->map(function($mode) use ($compagnie, $passerelle) {
                     return [
                         'type_paie_id' => $mode->type_paie_id,
                         'nom_paie' => $mode->type_paie_nom,
@@ -404,7 +405,7 @@ class RechercheService
 
         // Modes de paiements acceptés par la compagnie
         $passerelle = $this->passerelle();
-        $formatted['compagnie']['modes_paiement'] = $compagnie->modesPaiement->map(function($mode) use ($compagnie, $passerelle) {
+        $formatted['compagnie']['modes_paiement'] = $compagnie->modesPaiement->where('type_paie_type', 1)->values()->map(function($mode) use ($compagnie, $passerelle) {
             return [
                 'type_paie_id' => $mode->type_paie_id,
                 'nom_paie' => $mode->type_paie_nom,

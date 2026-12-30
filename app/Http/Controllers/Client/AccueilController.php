@@ -29,7 +29,7 @@ class AccueilController extends Controller
         try {
             [$latitude, $longitude] = $this->position($request);
             $page = max(1, (int) $request->query('page', 1));
-            $data = $this->accueilService->getDonneesAccueil($latitude, $longitude, $page, $this->graine($request));
+            $data = $this->accueilService->getDonneesAccueil($latitude, $longitude, $page, $this->graine($request), $this->categories($request));
 
             return response()->json([
                 'statut' => true,
@@ -53,7 +53,7 @@ class AccueilController extends Controller
         try {
             [$latitude, $longitude] = $this->position($request);
             $page = max(1, (int) $request->query('page', 1));
-            $data = $this->accueilService->getAutresVoyagesCompagnie($latitude, $longitude, $compId, $page);
+            $data = $this->accueilService->getAutresVoyagesCompagnie($latitude, $longitude, $compId, $page, 20, $this->categories($request));
 
             return response()->json([
                 'statut' => true,
@@ -91,5 +91,12 @@ class AccueilController extends Controller
     {
         $graine = preg_replace('/[^A-Za-z0-9\-]/', '', (string) $request->query('graine', ''));
         return $graine !== '' ? substr($graine, 0, 40) : 'ip:' . $request->ip();
+    }
+
+    /** Catégories cochées : ?categories=premium,vip (valeurs inconnues ignorées ; vide = toutes). */
+    private function categories(Request $request): array
+    {
+        $demandees = array_map('trim', explode(',', strtolower((string) $request->query('categories', ''))));
+        return array_values(array_intersect(\App\Services\Client\AccueilService::CATEGORIES, $demandees));
     }
 }

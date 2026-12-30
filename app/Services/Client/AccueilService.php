@@ -28,7 +28,7 @@ class AccueilService
      * Priorise le contenu selon la géolocalisation du client.
      * Rotation toutes les 2h si pas de géolocalisation.
      */
-    public function getDonneesAccueil(?float $latitude = null, ?float $longitude = null, int $page = 1, string $graine = ''): array
+    public function getDonneesAccueil(?float $latitude = null, ?float $longitude = null, int $page = 1, string $graine = '', array $categories = []): array
     {
         $provinceProche = null;
 
@@ -36,7 +36,7 @@ class AccueilService
             $provinceProche = $this->trouverProvinceProche($latitude, $longitude);
         }
 
-        $fil = $this->getVoyagesPage($provinceProche, max(1, $page), 10, $graine);
+        $fil = $this->getVoyagesPage($provinceProche, max(1, $page), 10, $graine, $categories);
 
         // Pages suivantes : seulement la suite du fil
         if ($page > 1) {
@@ -53,6 +53,7 @@ class AccueilService
             'compagnies' => $compagnies,
             'voyages'    => $fil['voyages'],
             'pagination' => $fil['pagination'],
+            'categories' => $fil['categories'],
             'province_detectee' => $provinceProche ? [
                 'id'  => $provinceProche->pro_id,
                 'nom' => $provinceProche->pro_nom,
@@ -170,10 +171,10 @@ class AccueilService
      * Seule la liste des cartes est mise en cache (5 min au plus, invalidée dès
      * qu'un voyage ou une compagnie change) ; le détail est lu en direct.
      */
-    public function getVoyagesPage(?Province $provinceProche, int $page = 1, int $parPage = 10, string $graine = ''): array
+    public function getVoyagesPage(?Province $provinceProche, int $page = 1, int $parPage = 10, string $graine = '', array $categories = []): array
     {
         $parPage = max(1, min($parPage, 30));
-        $fil = $this->filParCompagnie($provinceProche, $graine);
+        $fil = $this->filParCompagnie($provinceProche, $graine, $categories);
         $total = count($fil);
         $tranche = array_slice($fil, ($page - 1) * $parPage, $parPage);
         $autres = array_column($tranche, 'autres', 'cle');
@@ -191,17 +192,36 @@ class AccueilService
                 'total' => $total,
                 'a_suivre' => $page * $parPage < $total,
             ],
+            // Catégories présentes dans tout le fil (cases à cocher de l'accueil)
+            'categories' => self::categoriesPresentes($this->getGroupesVoyages($provinceProche)),
         ];
+    }
+
+    /** Ordre d'affichage des catégories. */
+    public const CATEGORIES = ['classique', 'premium', 'vip'];
+
+    /** Catégories présentes parmi des groupes de voyages, dans l'ordre classique, premium, vip. */
+    private static function categoriesPresentes(array $groupes): array
+    {
+        $presentes = array_unique(array_column($groupes, 'cat'));
+        return array_values(array_filter(self::CATEGORIES, fn($c) => in_array($c, $presentes, true)));
+    }
+
+    /** Groupes de voyages, limités aux catégories cochées (aucune cochée = toutes). */
+    private function groupes(?Province $provinceProche, array $categories): array
+    {
+        $groupes = $this->getGroupesVoyages($provinceProche);
+        return $categories ? array_values(array_filter($groupes, fn($g) => in_array($g['cat'], $categories, true))) : $groupes;
     }
 
     /**
      * Les autres voyages d'une compagnie (tous sauf la carte montrée dans le fil),
      * du plus pertinent au moins pertinent.
      */
-    public function getAutresVoyagesCompagnie(?float $latitude, ?float $longitude, int $compId, int $page = 1, int $parPage = 20): array
+    public function getAutresVoyagesCompagnie(?float $latitude, ?float $longitude, int $compId, int $page = 1, int $parPage = 20, array $categories = []): array
     {
         $provinceProche = ($latitude !== null && $longitude !== null) ? $this->trouverProvinceProche($latitude, $longitude) : null;
-        $groupes = array_values(array_filter($this->getGroupesVoyages($provinceProche), fn($g) => $g['comp'] === $compId));
+        $groupes = array_values(array_filter($this->groupes($provinceProche, $categories), fn($g) => $g['comp'] === $compId));
         usort($groupes, fn($a, $b) => self::comparerPertinence($a, $b));
         $autres = array_slice($groupes, 1); // la première est déjà la carte du fil
         $total = count($autres);
@@ -232,10 +252,10 @@ class AccueilService
      *
      * @return array<int, array{cle: string, comp: int, autres: int}>
      */
-    private function filParCompagnie(?Province $provinceProche, string $graine): array
+    private function filParCompagnie(?Province $provinceProche, string $graine, array $categories = []): array
     {
         $parCompagnie = [];
-        foreach ($this->getGroupesVoyages($provinceProche) as $g) {
+        foreach ($this->groupes($provinceProche, $categories) as $g) {
             $parCompagnie[$g['comp']][] = $g;
         }
 
@@ -332,25 +352,26 @@ class AccueilService
      * leur palier de pertinence pour la province du client, la date et le premier départ.
      * Mise en cache 5 min (invalidée dès qu'un voyage ou une compagnie change).
      *
-     * @return array<int, array{cle: string, comp: int, palier: int, date: string, heure: string}>
+     * @return array<int, array{cle: string, comp: int, cat: string, palier: int, date: string, heure: string}>
      */
     private function getGroupesVoyages(?Province $provinceProche): array
     {
-        $cle = 'accueil_groupes:' . self::version() . ':' . ($provinceProche?->pro_id ?? 'aucune');
+        $cle = 'accueil_groupes2:' . self::version() . ':' . ($provinceProche?->pro_id ?? 'aucune');
 
         return Cache::remember($cle, 300, function () use ($provinceProche) {
             $pro = $provinceProche?->pro_id ?? 0;
             return $this->voyagesVisibles()
                 ->reorder()
-                ->select('voyages.traj_id', 'voyages.voyage_date', 't.comp_id')
+                ->select('voyages.traj_id', 'voyages.voyage_date', 't.comp_id', 't.traj_categorie')
                 ->selectRaw('MIN(voyages.voyage_heure_depart) AS heure')
                 ->selectRaw('CASE WHEN t.pro_depart = ? THEN 0 WHEN t.pro_arrivee = ? THEN 1 ELSE 2 END AS palier', [$pro, $pro])
-                ->groupBy('voyages.traj_id', 'voyages.voyage_date', 't.comp_id', 't.pro_depart', 't.pro_arrivee')
+                ->groupBy('voyages.traj_id', 'voyages.voyage_date', 't.comp_id', 't.traj_categorie', 't.pro_depart', 't.pro_arrivee')
                 ->limit(5000)
                 ->get()
                 ->map(fn($g) => [
                     'cle' => (int) $g->traj_id . '|' . substr((string) $g->voyage_date, 0, 10),
                     'comp' => (int) $g->comp_id,
+                    'cat' => $g->traj_categorie ?: 'classique',
                     'palier' => $provinceProche ? (int) $g->palier : 0,
                     'date' => substr((string) $g->voyage_date, 0, 10),
                     'heure' => (string) $g->heure,

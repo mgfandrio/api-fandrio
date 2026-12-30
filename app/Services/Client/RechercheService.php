@@ -11,7 +11,7 @@ use Illuminate\Support\Facades\DB;
 class RechercheService
 {
     private const CACHE_DURATION = 300; // 5 minutes pour les résultats de recherche
-    private const CACHE_KEY_PREFIX = 'recherche_voyages_';
+    private const CACHE_KEY_PREFIX = 'recherche_voyages2_';
 
     /**
      * Recherche des voyages disponibles
@@ -22,10 +22,52 @@ class RechercheService
 
         // Utiliser le cache pour les recherches fréquentes
         // Lecture unique (has() puis get() : null si invalidé entre les deux)
-        if (is_array($enCache = Cache::get($cacheKey))) {
+        $premierePage = (int) ($criteres['page'] ?? 1) <= 1;
+        if ($premierePage && is_array($enCache = Cache::get($cacheKey))) {
             return $enCache;
         }
 
+        $query = $this->requeteRecherche($criteres);
+
+        // Catégories présentes pour ces critères, sans le filtre de catégorie (cases à cocher)
+        $sansCategorie = array_diff_key($criteres, array_flip(['categorie', 'categories']));
+        $presentes = $this->requeteRecherche($sansCategorie)->reorder()->distinct()->pluck('t.traj_categorie')
+            ->map(fn($c) => $c ?: 'classique')->all();
+        $categories = array_values(array_filter(AccueilService::CATEGORIES, fn($c) => in_array($c, $presentes, true)));
+
+        // Tri par défaut : date la plus proche
+        $query->orderBy('voyage_date', 'asc')
+              ->orderBy('voyage_heure_depart', 'asc');
+
+        // Pagination
+        $perPage = $criteres['per_page'] ?? 15;
+        $voyages = $query->paginate($perPage);
+
+        $resultat = [
+            'voyages'   => $voyages->map(function($voyage) {
+                return $this->formaterVoyageRecherche($voyage);
+            }),
+            'categories' => $categories,
+            'pagination' => [
+                'total' => $voyages->total(),
+                'per_page' => $voyages->perPage(),
+                'current_page' => $voyages->currentPage(),
+                'last_page' => $voyages->lastPage(),
+            ],
+            'filtres_appliques' => $criteres
+        ];
+
+        // Mettre en cache seulement les recherches sans pagination spécifique
+        if ($premierePage && count($criteres) <= 4) {
+            Cache::put($cacheKey, $resultat, self::CACHE_DURATION);
+        }
+
+        return $resultat;
+    }
+
+    /** Voyages ouverts à la réservation correspondant aux critères (sans tri). */
+    private function requeteRecherche(array $criteres)
+    {
         $query = Voyage::with([
             'trajet.provinceDepart',
             'trajet.provinceArrivee',
@@ -44,33 +86,7 @@ class RechercheService
         // Appliquer les filtres
         $this->appliquerFiltres($query, $criteres);
 
-        // Tri par défaut : date la plus proche
-        $query->orderBy('voyage_date', 'asc')
-              ->orderBy('voyage_heure_depart', 'asc');
-
-        // Pagination
-        $perPage = $criteres['per_page'] ?? 15;
-        $voyages = $query->paginate($perPage);
-
-        $resultat = [
-            'voyages'   => $voyages->map(function($voyage) {
-                return $this->formaterVoyageRecherche($voyage);
-            }),
-            'pagination' => [
-                'total' => $voyages->total(),
-                'per_page' => $voyages->perPage(),
-                'current_page' => $voyages->currentPage(),
-                'last_page' => $voyages->lastPage(),
-            ],
-            'filtres_appliques' => $criteres
-        ];
-
-        // Mettre en cache seulement les recherches sans pagination spécifique
-        if($perPage == 15 && count($criteres) <= 3) {
-            Cache::put($cacheKey, $resultat, self::CACHE_DURATION);
-        }
-
-        return $resultat;
+        return $query;
     }
 
 
@@ -280,6 +296,11 @@ class RechercheService
             });
         }
 
+        // Cases à cocher de l'accueil : plusieurs catégories possibles
+        if (!empty($criteres['categories']) && is_array($criteres['categories'])) {
+            $query->whereIn('t.traj_categorie', array_values($criteres['categories']));
+        }
+
         // Filtre par nombre de places minimum
         if (isset($criteres['places_min'])) {
             $query->whereRaw('(places_disponibles - places_reservees) >= ?', [$criteres['places_min']]);
@@ -404,8 +425,10 @@ class RechercheService
      */
     private function genererCleCache(array $criteres): string
     {
-        // Ne pas inclure la pagination dans la clé de cache
-        unset($criteres['page'], $criteres['per_page']);
+        // La page n'entre pas dans la clé (seule la première est mise en cache) ;
+        // la taille de page oui (sinon une recherche de 50 recevrait 15 résultats)
+        unset($criteres['page']);
+        $criteres['per_page'] = (int) ($criteres['per_page'] ?? 15);
         ksort($criteres);
 
         return self::CACHE_KEY_PREFIX . md5(serialize($criteres));
